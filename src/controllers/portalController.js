@@ -25,7 +25,7 @@ const getOwner = async (req, res, next) => {
 
 const getFullRate = async (req, res, next) => {
     try {
-        const { codProd, indTipoPlan, familiares } = req.body;
+        const { familiares } = req.body;
         
         if (!familiares || !Array.isArray(familiares) || familiares.length === 0) {
             return res.status(400).json({
@@ -34,7 +34,7 @@ const getFullRate = async (req, res, next) => {
             });
         }
 
-        const result = await portalService.getFullRateDetails({ codProd, indTipoPlan, familiares });
+        const result = await portalService.getFullRateDetails({ familiares });
 
         if (!result.found) {
             return res.status(404).json({
@@ -147,9 +147,130 @@ const getQuote = async (req, res, next) => {
     }
 };
 
+const getFuneralFullRate = async (req, res, next) => {
+    try {
+        const { indTipoPlan, familiares } = req.body;
+
+        if (!familiares || !Array.isArray(familiares) || familiares.length === 0) {
+            return res.status(400).json({
+                status: false,
+                message: "Debe proporcionar un array de familiares con su código de parentesco y fecha de nacimiento o edad."
+            });
+        }
+
+        const result = await portalService.getFuneralRateDetails({ indTipoPlan, familiares });
+
+        if (!result.found) {
+            return res.status(404).json({
+                status: false,
+                data: result.data,
+                message: result.message
+            });
+        }
+
+        return res.status(200).json({
+            status: true,
+            data: result.data,
+            message: result.message
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+const saveFuneralQuote = async (req, res, next) => {
+    try {
+        const {
+            nombreAseg,
+            telefono,
+            email,
+            prima,
+            sumaAseg,
+            codInter,
+            codOfiEmi,
+            funPlan,
+            hcmPlan,
+            asegurados,
+            coberturas,
+            codUsuCrea
+        } = req.body;
+
+        const plan = funPlan || hcmPlan;
+        if (!nombreAseg || prima === undefined || prima === null || !plan || !asegurados || !Array.isArray(asegurados) || asegurados.length === 0) {
+            return res.status(400).json({
+                status: false,
+                message: "Faltan datos obligatorios para procesar y guardar la cotización funeraria o sus dependientes."
+            });
+        }
+
+        const result = await portalService.saveFuneralQuoteDetails({
+            nombreAseg,
+            telefono,
+            email,
+            prima,
+            sumaAseg,
+            codInter,
+            codOfiEmi,
+            funPlan: plan,
+            asegurados,
+            coberturas: coberturas || [],
+            codUsuCrea
+        });
+
+        if (!result.success) {
+            return res.status(400).json({
+                status: false,
+                message: result.message || "No se pudo completar el registro de la cotización funeraria."
+            });
+        }
+
+        return res.status(201).json({
+            status: true,
+            data: result.data,
+            message: result.message || "Cotización funeraria guardada exitosamente en el esquema WEBPORTAL."
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+const getFuneralQuote = async (req, res, next) => {
+    try {
+        const { codCoti } = req.params;
+
+        if (!codCoti || isNaN(Number(codCoti))) {
+            return res.status(400).json({
+                status: false,
+                message: "Debe proporcionar un código de cotización válido."
+            });
+        }
+
+        const result = await portalService.getFuneralQuoteDetails({ codCoti: Number(codCoti) });
+
+        if (!result.found) {
+            return res.status(404).json({
+                status: false,
+                data: null,
+                message: result.message || "No se encontró la cotización funeraria especificada para la emisión."
+            });
+        }
+
+        return res.status(200).json({
+            status: true,
+            data: result.data,
+            message: result.message || "Cotización funeraria recuperada exitosamente."
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
 export default {
     getOwner,
     getFullRate,
+    getFuneralFullRate,
     saveQuote,
-    getQuote
+    saveFuneralQuote,
+    getQuote,
+    getFuneralQuote
 };

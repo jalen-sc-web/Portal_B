@@ -126,19 +126,18 @@ describe('Portal DB - Capa de Acceso a Datos de Acsel / Clientes (Mocks)', () =>
     expect(mockConnection.close).toHaveBeenCalledTimes(1);
   });
 
-  test('[S007-DPOR] Debería registrar la cotización insertando FECNAC en COTIZACION_HCM_ASEG', async () => {
+  test('[S007-DPOR] Debería registrar la cotización funeraria insertando en COTIZACION_FUN, COTIZACION_FUN_ASEG y COTIZACION_FUN_COB', async () => {
     mockConnection.commit = vi.fn().mockResolvedValue(undefined);
     mockConnection.rollback = vi.fn().mockResolvedValue(undefined);
     mockConnection.execute
       .mockResolvedValueOnce({ outBinds: { codcoti: [201] } })
       .mockResolvedValue({});
 
-    const result = await Portal.saveQuote({
-      codProd: '1010',
+    const result = await Portal.saveFuneralQuote({
       nombreAseg: 'MARIA LOPEZ',
       prima: 74,
       sumaAseg: 1000,
-      hcmPlan: { codProd: '1010', codPlan: '80', revPlan: '002', nombrePlan: 'FUNERARIO', prima: 74, sumaAseg: 1000, deducible: 0 },
+      funPlan: { codProd: '1010', codPlan: '80', revPlan: '002', nombrePlan: 'FUNERARIO', prima: 74, sumaAseg: 1000, deducible: 0 },
       asegurados: [{ codParent: '0002', fecnac: '1988-06-15', prima: 74 }],
       coberturas: [{ codCobert: '1001', descCobert: 'GASTOS FUNERARIOS', sumaAsegCob: 1000, deducible: 0, primaCob: 74 }]
     });
@@ -146,8 +145,16 @@ describe('Portal DB - Capa de Acceso a Datos de Acsel / Clientes (Mocks)', () =>
     expect(result.status).toBe(true);
     expect(result.data).toEqual({ codCoti: 201, codCotiRef: '1010-201' });
     expect(mockConnection.execute).toHaveBeenCalledWith(
-      expect.stringContaining('FECNAC'),
+      expect.stringContaining('COTIZACION_FUN'),
+      expect.objectContaining({ codCoti: 201, codPlan: '80' })
+    );
+    expect(mockConnection.execute).toHaveBeenCalledWith(
+      expect.stringContaining('COTIZACION_FUN_ASEG'),
       expect.objectContaining({ codCoti: 201, codParent: '0002', fecnac: '1988-06-15' })
+    );
+    expect(mockConnection.execute).toHaveBeenCalledWith(
+      expect.stringContaining('COTIZACION_FUN_COB'),
+      expect.objectContaining({ codCoti: 201, codCobert: '1001' })
     );
     expect(mockConnection.commit).toHaveBeenCalledTimes(1);
     expect(mockConnection.close).toHaveBeenCalledTimes(1);

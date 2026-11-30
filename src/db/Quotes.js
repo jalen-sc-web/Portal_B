@@ -13,6 +13,83 @@ export const PRODUCT_NAMES = {
   'AUT': 'Automóvil'
 };
 
+const isMissingTableError = (err) => {
+  const msg = String(err?.message || '');
+  return err?.errorNum === 942 || msg.includes('ORA-00942');
+};
+
+const executeQuotesListQuery = async (connection, { whereClause, orderDirection, binds, includeSearchContact = false }) => {
+  const cotizTable = portalTable('COTIZACIONES');
+  const hcmTable = portalTable('COTIZACION_HCM');
+  const asegTable = portalTable('COTIZACION_HCM_ASEG');
+  const funTable = portalTable('COTIZACION_FUN');
+  const funAsegTable = portalTable('COTIZACION_FUN_ASEG');
+
+  const buildSql = (withFunTables) => {
+    const planSelect = withFunTables
+      ? `
+        COALESCE(CASE WHEN c.CODPROD = '1010' THEN f.CODPLAN ELSE h.CODPLAN END, h.CODPLAN) AS CODPLAN,
+        COALESCE(CASE WHEN c.CODPROD = '1010' THEN f.REVPLAN ELSE h.REVPLAN END, h.REVPLAN) AS REVPLAN,
+        COALESCE(CASE WHEN c.CODPROD = '1010' THEN f.NOMBREPLAN ELSE h.NOMBREPLAN END, h.NOMBREPLAN) AS NOMBREPLAN,
+        COALESCE(CASE WHEN c.CODPROD = '1010' THEN f.DEDUCIBLE ELSE h.DEDUCIBLE END, h.DEDUCIBLE) AS DEDUCIBLE,
+        CASE
+          WHEN c.CODPROD = '1010' AND (SELECT COUNT(*) FROM ${funAsegTable} fa WHERE fa.CODCOTI = c.CODCOTI) > 0
+            THEN (SELECT COUNT(*) FROM ${funAsegTable} fa WHERE fa.CODCOTI = c.CODCOTI)
+          ELSE (SELECT COUNT(*) FROM ${asegTable} a WHERE a.CODCOTI = c.CODCOTI)
+        END AS TOTAL_INTEGRANTES`
+      : `
+        h.CODPLAN,
+        h.REVPLAN,
+        h.NOMBREPLAN,
+        h.DEDUCIBLE,
+        (
+          SELECT COUNT(*)
+          FROM ${asegTable} a
+          WHERE a.CODCOTI = c.CODCOTI
+        ) AS TOTAL_INTEGRANTES`;
+
+    const funJoin = withFunTables ? `LEFT JOIN ${funTable} f ON f.CODCOTI = c.CODCOTI` : '';
+    const planSearchExpr = withFunTables
+      ? `UPPER(NVL(CASE WHEN c.CODPROD = '1010' THEN COALESCE(f.NOMBREPLAN, h.NOMBREPLAN) ELSE h.NOMBREPLAN END, ''))`
+      : `UPPER(NVL(h.NOMBREPLAN, ''))`;
+
+    const resolvedWhere = whereClause.replace('__PLAN_SEARCH__', planSearchExpr);
+
+    return `
+      SELECT 
+        c.CODCOTI,
+        c.CODCOTI_REF,
+        c.CODPROD,
+        c.NOMBRE_ASEG,
+        c.TELEFONO,
+        c.EMAIL,
+        c.PRIMA AS PRIMA_TOTAL,
+        c.SUMA_ASEG,
+        c.CODINTER,
+        c.CODOFIEMI,
+        c.STSCOT,
+        c.FECHACREA,
+        c.CODUSUCREA,
+        ${planSelect}
+      FROM ${cotizTable} c
+      LEFT JOIN ${hcmTable} h ON h.CODCOTI = c.CODCOTI
+      ${funJoin}
+      ${resolvedWhere}
+      ORDER BY c.CODCOTI ${orderDirection}
+    `;
+  };
+
+  try {
+    return await connection.execute(buildSql(true), binds, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+  } catch (err) {
+    if (isMissingTableError(err)) {
+      logger.warn('Tablas COTIZACION_FUN* aún no creadas; usando fallback a COTIZACION_HCM* en listado.', 'QuotesDB');
+      return await connection.execute(buildSql(false), binds, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    }
+    throw err;
+  }
+};
+
 /**
  * Consulta todas las cotizaciones de un asegurado.
  * Puede filtrar por su nombre de usuario (CODUSUCREA), email, o número de identificación.
@@ -21,9 +98,6 @@ export const getQuotesByInsured = async ({ username, email, numid, search, statu
   let connection;
   try {
     connection = await getPortalConnection();
-    const cotizTable = portalTable('COTIZACIONES');
-    const hcmTable = portalTable('COTIZACION_HCM');
-    const asegTable = portalTable('COTIZACION_HCM_ASEG');
 
     const cleanUser = String(username || '').trim().toUpperCase();
     const cleanEmail = String(email || '').trim().toUpperCase();
@@ -67,44 +141,17 @@ export const getQuotesByInsured = async ({ username, email, numid, search, statu
       conditions.push(`(
         UPPER(c.CODCOTI_REF) LIKE :search OR
         UPPER(c.NOMBRE_ASEG) LIKE :search OR
-        UPPER(NVL(h.NOMBREPLAN, '')) LIKE :search
+        __PLAN_SEARCH__ LIKE :search
       )`);
       binds.search = `%${search.trim().toUpperCase()}%`;
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-
-    const sql = `
-      SELECT 
-        c.CODCOTI,
-        c.CODCOTI_REF,
-        c.CODPROD,
-        c.NOMBRE_ASEG,
-        c.TELEFONO,
-        c.EMAIL,
-        c.PRIMA AS PRIMA_TOTAL,
-        c.SUMA_ASEG,
-        c.CODINTER,
-        c.CODOFIEMI,
-        c.STSCOT,
-        c.FECHACREA,
-        c.CODUSUCREA,
-        h.CODPLAN,
-        h.REVPLAN,
-        h.NOMBREPLAN,
-        h.DEDUCIBLE,
-        (
-          SELECT COUNT(*) 
-          FROM ${asegTable} a 
-          WHERE a.CODCOTI = c.CODCOTI
-        ) AS TOTAL_INTEGRANTES
-      FROM ${cotizTable} c
-      LEFT JOIN ${hcmTable} h ON h.CODCOTI = c.CODCOTI
-      ${whereClause}
-      ORDER BY c.CODCOTI DESC
-    `;
-
-    const result = await connection.execute(sql, binds, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    const result = await executeQuotesListQuery(connection, {
+      whereClause,
+      orderDirection: 'DESC',
+      binds
+    });
     const rows = result.rows || [];
 
     // Si para el usuario específico no hay registros (ej. usuario nuevo o no ha cotizado aún),
@@ -127,9 +174,6 @@ export const getQuotesByIntermediary = async ({ codinter, username, search, stat
   let connection;
   try {
     connection = await getPortalConnection();
-    const cotizTable = portalTable('COTIZACIONES');
-    const hcmTable = portalTable('COTIZACION_HCM');
-    const asegTable = portalTable('COTIZACION_HCM_ASEG');
 
     const cleanInter = String(codinter || '').trim();
     const cleanUser = String(username || '').trim().toUpperCase();
@@ -161,7 +205,7 @@ export const getQuotesByIntermediary = async ({ codinter, username, search, stat
         UPPER(c.NOMBRE_ASEG) LIKE :search OR
         UPPER(NVL(c.EMAIL, '')) LIKE :search OR
         UPPER(NVL(c.TELEFONO, '')) LIKE :search OR
-        UPPER(NVL(h.NOMBREPLAN, '')) LIKE :search
+        __PLAN_SEARCH__ LIKE :search
       )`);
       binds.search = `%${search.trim().toUpperCase()}%`;
     }
@@ -169,37 +213,12 @@ export const getQuotesByIntermediary = async ({ codinter, username, search, stat
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     const orderDirection = sort === 'ASC' ? 'ASC' : 'DESC';
 
-    const sql = `
-      SELECT 
-        c.CODCOTI,
-        c.CODCOTI_REF,
-        c.CODPROD,
-        c.NOMBRE_ASEG,
-        c.TELEFONO,
-        c.EMAIL,
-        c.PRIMA AS PRIMA_TOTAL,
-        c.SUMA_ASEG,
-        c.CODINTER,
-        c.CODOFIEMI,
-        c.STSCOT,
-        c.FECHACREA,
-        c.CODUSUCREA,
-        h.CODPLAN,
-        h.REVPLAN,
-        h.NOMBREPLAN,
-        h.DEDUCIBLE,
-        (
-          SELECT COUNT(*) 
-          FROM ${asegTable} a 
-          WHERE a.CODCOTI = c.CODCOTI
-        ) AS TOTAL_INTEGRANTES
-      FROM ${cotizTable} c
-      LEFT JOIN ${hcmTable} h ON h.CODCOTI = c.CODCOTI
-      ${whereClause}
-      ORDER BY c.CODCOTI ${orderDirection}
-    `;
-
-    const result = await connection.execute(sql, binds, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    const result = await executeQuotesListQuery(connection, {
+      whereClause,
+      orderDirection,
+      binds,
+      includeSearchContact: true
+    });
     return (result.rows || []).map(formatQuoteRow);
   } catch (error) {
     logger.error('Error en getQuotesByIntermediary', 'QuotesDB.getQuotesByIntermediary', { error: serializeError(error) });
@@ -212,7 +231,7 @@ export const getQuotesByIntermediary = async ({ codinter, username, search, stat
 };
 
 /**
- * Consulta el detalle completo de una cotización: cabecera, plan HCM, asegurados y coberturas.
+ * Consulta el detalle completo de una cotización: cabecera, plan (HCM o Funerario), asegurados y coberturas.
  */
 export const getQuoteDetail = async (codcoti) => {
   let connection;
@@ -222,73 +241,105 @@ export const getQuoteDetail = async (codcoti) => {
     const hcmTable = portalTable('COTIZACION_HCM');
     const asegTable = portalTable('COTIZACION_HCM_ASEG');
     const cobTable = portalTable('COTIZACION_HCM_COB');
+    const funTable = portalTable('COTIZACION_FUN');
+    const funAsegTable = portalTable('COTIZACION_FUN_ASEG');
+    const funCobTable = portalTable('COTIZACION_FUN_COB');
 
-    // 1. Cabecera
-    const headerSql = `
+    // 1. Cabecera base para identificar CODPROD
+    const baseHeaderSql = `
       SELECT 
-        c.CODCOTI,
-        c.CODCOTI_REF,
-        c.CODPROD,
-        c.NOMBRE_ASEG,
-        c.TELEFONO,
-        c.EMAIL,
-        c.PRIMA AS PRIMA_TOTAL,
-        c.SUMA_ASEG,
-        c.CODINTER,
-        c.CODOFIEMI,
-        c.STSCOT,
-        c.FECHACREA,
-        c.CODUSUCREA,
-        h.CODHCM,
-        h.CODPLAN,
-        h.REVPLAN,
-        h.NOMBREPLAN,
-        h.PRIMA AS PRIMA_PLAN,
-        h.SUMA_ASEG AS SUMA_ASEG_PLAN,
-        h.DEDUCIBLE,
-        (
-          SELECT COUNT(*) 
-          FROM ${asegTable} a 
-          WHERE a.CODCOTI = c.CODCOTI
-        ) AS TOTAL_INTEGRANTES
-      FROM ${cotizTable} c
-      LEFT JOIN ${hcmTable} h ON h.CODCOTI = c.CODCOTI
-      WHERE c.CODCOTI = :codcoti
-    `;
-
-    const headerRes = await connection.execute(headerSql, { codcoti }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-    const header = headerRes.rows?.[0];
-    if (!header) return null;
-
-    // 2. Asegurados / Integrantes familiares
-    const asegSql = `
-      SELECT 
-        CODASEG,
-        CODPARENT,
-        TO_CHAR(FECNAC, 'YYYY-MM-DD') AS FECNAC,
-        ROUND(MONTHS_BETWEEN(SYSDATE, FECNAC) / 12) AS EDAD,
-        PRIMA,
-        FECHACREA
-      FROM ${asegTable}
+        CODCOTI,
+        CODCOTI_REF,
+        CODPROD,
+        NOMBRE_ASEG,
+        TELEFONO,
+        EMAIL,
+        PRIMA AS PRIMA_TOTAL,
+        SUMA_ASEG,
+        CODINTER,
+        CODOFIEMI,
+        STSCOT,
+        FECHACREA,
+        CODUSUCREA
+      FROM ${cotizTable}
       WHERE CODCOTI = :codcoti
-      ORDER BY CODASEG ASC
     `;
-    const asegRes = await connection.execute(asegSql, { codcoti }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
 
-    // 3. Coberturas
-    const cobSql = `
-      SELECT 
-        CODCOB,
-        CODCOBERT,
-        DESCCOBERT,
-        SUMAASEG_COB,
-        DEDUCIBLE,
-        PRIMA_COB
-      FROM ${cobTable}
-      WHERE CODCOTI = :codcoti
-      ORDER BY CODCOB ASC
-    `;
-    const cobRes = await connection.execute(cobSql, { codcoti }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    const baseRes = await connection.execute(baseHeaderSql, { codcoti }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    const baseHeader = baseRes.rows?.[0];
+    if (!baseHeader) return null;
+
+    const isFuneral = String(baseHeader.CODPROD || '') === '1010';
+
+    const readDetailTables = async (useFunTables) => {
+      const targetPlanTable = useFunTables ? funTable : hcmTable;
+      const targetAsegTable = useFunTables ? funAsegTable : asegTable;
+      const targetCobTable = useFunTables ? funCobTable : cobTable;
+      const pkPlanCol = useFunTables ? 'CODFUN' : 'CODHCM';
+
+      const planRes = await connection.execute(
+        `SELECT ${pkPlanCol} AS CODPLAN_DET, CODPLAN, REVPLAN, NOMBREPLAN, PRIMA AS PRIMA_PLAN, SUMA_ASEG AS SUMA_ASEG_PLAN, DEDUCIBLE
+         FROM ${targetPlanTable}
+         WHERE CODCOTI = :codcoti`,
+        { codcoti },
+        { outFormat: oracledb.OUT_FORMAT_OBJECT }
+      );
+
+      const asegRes = await connection.execute(
+        `SELECT CODASEG, CODPARENT, TO_CHAR(FECNAC, 'YYYY-MM-DD') AS FECNAC, ROUND(MONTHS_BETWEEN(SYSDATE, FECNAC) / 12) AS EDAD, PRIMA, FECHACREA
+         FROM ${targetAsegTable}
+         WHERE CODCOTI = :codcoti
+         ORDER BY CODASEG ASC`,
+        { codcoti },
+        { outFormat: oracledb.OUT_FORMAT_OBJECT }
+      );
+
+      const cobRes = await connection.execute(
+        `SELECT CODCOB, CODCOBERT, DESCCOBERT, SUMAASEG_COB, DEDUCIBLE, PRIMA_COB
+         FROM ${targetCobTable}
+         WHERE CODCOTI = :codcoti
+         ORDER BY CODCOB ASC`,
+        { codcoti },
+        { outFormat: oracledb.OUT_FORMAT_OBJECT }
+      );
+
+      return {
+        planRow: planRes.rows?.[0] || null,
+        asegRows: asegRes.rows || [],
+        cobRows: cobRes.rows || []
+      };
+    };
+
+    let detailData;
+    if (isFuneral) {
+      try {
+        detailData = await readDetailTables(true);
+        if (!detailData.planRow && detailData.asegRows.length === 0) {
+          detailData = await readDetailTables(false);
+        }
+      } catch (err) {
+        if (isMissingTableError(err)) {
+          logger.warn('Tablas COTIZACION_FUN* aún no creadas; usando fallback a COTIZACION_HCM* en detalle.', 'QuotesDB');
+          detailData = await readDetailTables(false);
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      detailData = await readDetailTables(false);
+    }
+
+    const planRow = detailData.planRow || {};
+    const header = {
+      ...baseHeader,
+      CODPLAN: planRow.CODPLAN,
+      REVPLAN: planRow.REVPLAN,
+      NOMBREPLAN: planRow.NOMBREPLAN,
+      PRIMA_PLAN: planRow.PRIMA_PLAN,
+      SUMA_ASEG_PLAN: planRow.SUMA_ASEG_PLAN,
+      DEDUCIBLE: planRow.DEDUCIBLE,
+      TOTAL_INTEGRANTES: detailData.asegRows.length || 1
+    };
 
     const formatted = formatQuoteRow(header);
     return {
@@ -301,7 +352,7 @@ export const getQuoteDetail = async (codcoti) => {
         sumaAsegurada: Number(header.SUMA_ASEG_PLAN || header.SUMA_ASEG || 0),
         deducible: header.DEDUCIBLE != null ? Number(header.DEDUCIBLE) : null
       },
-      familiares: (asegRes.rows || []).map(a => ({
+      familiares: detailData.asegRows.map(a => ({
         codAseg: a.CODASEG,
         codParent: a.CODPARENT,
         descParent: getParentescoDescription(a.CODPARENT),
@@ -309,7 +360,7 @@ export const getQuoteDetail = async (codcoti) => {
         edad: Number(a.EDAD || 0),
         prima: Number(a.PRIMA || 0)
       })),
-      coberturas: (cobRes.rows || []).map(c => ({
+      coberturas: detailData.cobRows.map(c => ({
         codCob: c.CODCOB,
         codCobert: c.CODCOBERT,
         descCobert: c.DESCCOBERT,

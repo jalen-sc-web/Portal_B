@@ -11,6 +11,7 @@ router
     .get("/municipality", valrepController.getMunicipality)
     .get("/lval", valrepController.getLval)
     .get("/parent", valrepController.getParent)
+    .get("/funerario/parent", valrepController.getFuneralParent)
 
     // Soporte retrocompatible (POST)
     .post("/country", valrepController.getCountry)
@@ -18,6 +19,7 @@ router
     .post("/city", valrepController.getCity)
     .post("/municipality", valrepController.getMunicipality)
     .post("/lval", valrepController.getLval)
-    .post("/parent", valrepController.getParent);
+    .post("/parent", valrepController.getParent)
+    .post("/funerario/parent", valrepController.getFuneralParent);
        
 export default router;

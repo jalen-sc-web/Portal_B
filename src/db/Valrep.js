@@ -73,9 +73,19 @@ const getLval = async ({ tipolval }) => {
   return executeCatalogQuery(query, { tipolval });
 };
 
-const getParent = async ({ codprod } = {}) => {
-  if (String(codprod || '').trim() === '1010') {
-    const query = `
+const getParent = async () => {
+  const query = `
+        SELECT CODLVAL, DESCRIP
+        FROM ${acselTable('"LVAL"')}
+        WHERE TIPOLVAL = 'PARENT'
+          AND CODLVAL IN ('0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008')
+        ORDER BY CODLVAL
+    `;
+  return executeCatalogQuery(query, {});
+};
+
+const getFuneralParent = async () => {
+  const query = `
         SELECT DISTINCT lv.CODLVAL,
                TRIM(lv.DESCRIP) AS DESCRIP,
                MIN(pr.EDADINI) AS MIN_EDAD,
@@ -98,16 +108,6 @@ const getParent = async ({ codprod } = {}) => {
         GROUP BY lv.CODLVAL, TRIM(lv.DESCRIP)
         ORDER BY lv.CODLVAL
     `;
-    return executeCatalogQuery(query, {});
-  }
-
-  const query = `
-        SELECT CODLVAL, DESCRIP
-        FROM ${acselTable('"LVAL"')}
-        WHERE TIPOLVAL = 'PARENT'
-          AND CODLVAL IN ('0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008')
-        ORDER BY CODLVAL
-    `;
   return executeCatalogQuery(query, {});
 };
 
@@ -117,5 +117,6 @@ export default {
   getCity,
   getMunicipality,
   getLval,
-  getParent
+  getParent,
+  getFuneralParent
 };

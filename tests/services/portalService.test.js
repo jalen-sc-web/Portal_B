@@ -5,12 +5,15 @@ vi.mock('../../src/db/Portal.js', () => ({
     getOwner: vi.fn(),
     getFullRate: vi.fn(),
     getFuneralRate: vi.fn(),
-    saveQuote: vi.fn()
+    saveQuote: vi.fn(),
+    saveFuneralQuote: vi.fn(),
+    getQuoteById: vi.fn(),
+    getFuneralQuoteById: vi.fn()
   }
 }));
 
 import Portal from '../../src/db/Portal.js';
-import { getOwnerDetails, getFullRateDetails } from '../../src/services/portalService.js';
+import { getOwnerDetails, getFuneralRateDetails } from '../../src/services/portalService.js';
 
 describe('PortalService - Consulta de Titulares y Clientes Acsel', () => {
   beforeEach(() => {
@@ -108,8 +111,7 @@ describe('PortalService - Consulta de Titulares y Clientes Acsel', () => {
       ]
     });
 
-    const result = await getFullRateDetails({
-      codProd: '1010',
+    const result = await getFuneralRateDetails({
       indTipoPlan: 'I',
       familiares: [{ codParent: '0001', fechanac: '1990-01-10' }]
     });
@@ -192,8 +194,7 @@ describe('PortalService - Consulta de Titulares y Clientes Acsel', () => {
       ]
     });
 
-    const result = await getFullRateDetails({
-      codProd: '1010',
+    const result = await getFuneralRateDetails({
       indTipoPlan: 'G',
       familiares: [
         { codParent: '0001', edad: 40 },
@@ -210,16 +211,14 @@ describe('PortalService - Consulta de Titulares y Clientes Acsel', () => {
   test('[S007-PORT] Debería rechazar titular menor de 18 años o más de 6 asegurados en Funerario', async () => {
     const anioMenor = new Date().getFullYear() - 15;
     await expect(
-      getFullRateDetails({
-        codProd: '1010',
+      getFuneralRateDetails({
         indTipoPlan: 'I',
         familiares: [{ codParent: '0001', fechanac: `${anioMenor}-01-01` }]
       })
     ).rejects.toThrow('mayor de edad');
 
     await expect(
-      getFullRateDetails({
-        codProd: '1010',
+      getFuneralRateDetails({
         indTipoPlan: 'G',
         familiares: [
           { codParent: '0001', edad: 40 },
