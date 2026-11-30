@@ -940,4 +940,5 @@ export default {
   getFullRate,
   getFuneralRate,
   saveQuote,
+  getQuoteById
 };
