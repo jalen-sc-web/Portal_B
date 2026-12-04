@@ -1,0 +1,155 @@
+import { getAcselConnection } from "../../config/database.js";
+import { logger, serializeError } from "../../utils/logger.js";
+import {
+  buildBinds,
+  buildPlsqlCall,
+  isPlaceholderProcedure,
+  mapOutBinds,
+} from "./config/coreEmission.contract.js";
+import { resolveCoreProcedure } from "./productRegistry.js";
+
+const sleep = (ms) =>
+  ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+
+export const getEmissionMode = () =>
+  String(process.env.EMISION_MODE || "MOCK").trim().toUpperCase();
+
+const stripOracleErrorPrefix = (msg) =>
+  String(msg || "")
+    .replace(/^ORA-20\d{3}:\s*/i, "")
+    .split(/\r?\n/)[0]
+    .trim();
+
+const isTimeoutError = (err) => {
+  const code = String(err?.code || "");
+  const msg = String(err?.message || "");
+  return (
+    code === "NJS-123" ||
+    err?.errorNum === 3156 ||
+    err?.errorNum === 1013 ||
+    /NJS-123|ORA-03156|ORA-01013|timeout/i.test(msg)
+  );
+};
+
+export const emitirEnCore = async ({ codEmi, codProd, payloadCore }) => {
+  const mode = getEmissionMode();
+
+  if (mode !== "ORACLE") {
+    const delayMs =
+      process.env.NODE_ENV === "test"
+        ? 0
+        : Number(process.env.EMISION_MOCK_DELAY_MS ?? 400);
+    await sleep(delayMs);
+
+    const padded = String(codEmi).padStart(6, "0");
+    logger.info("Emisión procesada en modo MOCK", "CoreEmissionAdapter.emitir", {
+      codEmi,
+      codProd,
+      mode: "MOCK",
+    });
+
+    return {
+      modoEmision: "MOCK",
+      idecotCore: 900000000 + Number(codEmi),
+      idepol: 800000000 + Number(codEmi),
+      numpol: Number(codEmi),
+      numFinanc: null,
+      ideop: 700000000 + Number(codEmi),
+      codProd: String(codProd),
+      codOfiEmi: String(payloadCore?.codOfiEmi || "100101"),
+      stspol: "ACT",
+      numRecibo: `MOCK-${padded}`,
+      montoRecibo: Number(payloadCore?.prima ?? 0),
+      moneda: "USD",
+    };
+  }
+
+  const procedureName = resolveCoreProcedure(codProd);
+  if (isPlaceholderProcedure(procedureName)) {
+    const err = new Error(
+      "El procedure de emisión en CONSSEG aún está configurado como placeholder. Configure EMISION_CORE_PROC_* o use EMISION_MODE=MOCK.",
+    );
+    err.statusCode = 501;
+    err.isOperational = true;
+    throw err;
+  }
+
+  let connection;
+  try {
+    connection = await getAcselConnection();
+    connection.callTimeout = Number(process.env.EMISION_CORE_TIMEOUT_MS || 60000);
+
+    const plsql = buildPlsqlCall(procedureName);
+    const binds = buildBinds(payloadCore);
+
+    const result = await connection.execute(plsql, binds, { autoCommit: true });
+    const mapped = mapOutBinds(result.outBinds);
+
+    logger.info("Emisión procesada en CONSSEG (ORACLE)", "CoreEmissionAdapter.emitir", {
+      codEmi,
+      codProd,
+      procedureName,
+      idepol: mapped.idepol,
+      stspol: mapped.stspol,
+    });
+
+    return {
+      modoEmision: "ORACLE",
+      ...mapped,
+      codProd: mapped.codProd || String(codProd),
+      codOfiEmi: mapped.codOfiEmi || String(payloadCore?.codOfiEmi || "100101"),
+    };
+  } catch (err) {
+    logger.error("Error ejecutando emisión en CONSSEG", "CoreEmissionAdapter.emitir", {
+      codEmi,
+      codProd,
+      procedureName,
+      error: serializeError(err),
+    });
+
+    if (err?.isOperational) {
+      throw err;
+    }
+
+    if (err?.errorNum >= 20000 && err?.errorNum <= 20099) {
+      const bizErr = new Error(
+        stripOracleErrorPrefix(err.message) ||
+          "El core rechazó la emisión por reglas de negocio.",
+      );
+      bizErr.statusCode = 422;
+      bizErr.isOperational = true;
+      throw bizErr;
+    }
+
+    if (isTimeoutError(err)) {
+      const toErr = new Error(
+        "Tiempo de espera agotado al comunicarse con el core de seguros.",
+      );
+      toErr.statusCode = 504;
+      toErr.isOperational = true;
+      throw toErr;
+    }
+
+    const gwErr = new Error(
+      "No se pudo completar la emisión en el sistema core. Intente nuevamente.",
+    );
+    gwErr.statusCode = 502;
+    gwErr.isOperational = true;
+    throw gwErr;
+  } finally {
+    if (connection) {
+      try {
+        await connection.close();
+      } catch (closeErr) {
+        logger.error("Error al cerrar conexión ACSEL en emisión", "CoreEmissionAdapter", {
+          error: serializeError(closeErr),
+        });
+      }
+    }
+  }
+};
+
+export default {
+  getEmissionMode,
+  emitirEnCore,
+};
