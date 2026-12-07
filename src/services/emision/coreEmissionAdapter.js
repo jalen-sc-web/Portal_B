@@ -84,7 +84,11 @@ export const emitirEnCore = async ({ codEmi, codProd, payloadCore }) => {
   let connection;
   try {
     connection = await getAcselConnection();
-    connection.callTimeout = Number(process.env.EMISION_CORE_TIMEOUT_MS || 60000);
+    try {
+      connection.callTimeout = Number(process.env.EMISION_CORE_TIMEOUT_MS || 60000);
+    } catch {
+      // Oracle Client < 18.1 (ej. 12.2) no soporta connection.callTimeout (DPI-1050)
+    }
 
     const plsql = buildPlsqlCall(procedureName);
     const binds = buildBinds(payloadCore);

@@ -454,7 +454,7 @@ const saveQuoteInTables = async (
   }
 
   const planData = data.funPlan || data.hcmPlan;
-  const { codProd, prima, asegurados, coberturas } = data;
+  const { codProd, prima, asegurados, coberturas, coberturasPorParentesco } = data;
 
   const nombreAseg = data.nombreAseg
     ? String(data.nombreAseg).toUpperCase()
@@ -601,8 +601,8 @@ const saveQuoteInTables = async (
     }
 
     // 6. INSERTAR COBERTURAS SEPARADAS POR PARENTESCO / NROASE EN WEBPORTAL.COTIZACION_HCM_COB
-    const planCod = hcmPlan.codPlan;
-    const planRev = hcmPlan.revPlan || hcmPlan.revplan || null;
+    const planCod = planData.codPlan;
+    const planRev = planData.revPlan || planData.revplan || null;
 
     const coberturasDelPlan = listaCoberturas.filter((cob) => {
       const matchPlan = !cob.codPlan || String(cob.codPlan) === String(planCod);
@@ -615,23 +615,14 @@ const saveQuoteInTables = async (
       INSERT INTO ${cobTable} (
         CODCOTI, CODCOBERT, DESCCOBERT, SUMAASEG_COB, DEDUCIBLE, PRIMA_COB, FECHACREA, CODUSUCREA
       ) VALUES (
-        :codCoti, :codCobert, :codParent, :nroAse, :descCobert, :sumaAsegCob, :deducible, :primaCob, SYSTIMESTAMP, :codUsuCrea
+        :codCoti, :codCobert, :descCobert, :sumaAsegCob, :deducible, :primaCob, SYSTIMESTAMP, :codUsuCrea
       )
     `;
 
     for (const cob of coberturasDelPlan) {
-      const nroAseVal =
-        cob.nroAse !== undefined && cob.nroAse !== null
-          ? Number(cob.nroAse)
-          : cob.nroase !== undefined && cob.nroase !== null
-            ? Number(cob.nroase)
-            : null;
-
       await connection.execute(insertCobQuery, {
         codCoti,
         codCobert: cob.codCobert ?? cob.cod,
-        codParent: cob.codParent ?? cob.codparent ?? null,
-        nroAse: nroAseVal,
         descCobert: (cob.descCobert ?? cob.desc)
           ? String(cob.descCobert ?? cob.desc).toUpperCase()
           : null,
