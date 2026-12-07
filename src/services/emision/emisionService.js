@@ -81,16 +81,7 @@ export const emitir = async (body = {}) => {
 
   const product = resolveProduct(body.codProd);
 
-  // 1. Idempotencia: si ya existe emisión activa/pendiente/pagada para este codCoti, la retornamos
-  const existing = await EmisionDB.findActiveByCodCoti(codCoti, product.codProd);
-  if (existing?.error) {
-    throw opError(existing.error, 500);
-  }
-  if (existing?.data && existing.data.STSEMI !== "PRO") {
-    return formatEmissionSummary(existing.data, { reutilizada: true });
-  }
-
-  // 2. Leer cotización web existente (fuente de verdad de plan, prima, coberturas)
+  // 1. Leer cotización web existente (fuente de verdad de plan, prima, coberturas)
   const quoteRes = await product.getQuote(codCoti);
   if (!quoteRes?.found || !quoteRes?.data) {
     throw opError(
@@ -99,49 +90,17 @@ export const emitir = async (body = {}) => {
     );
   }
 
-  // 3. Normalizar datos del formulario y construir JSON para el core
-  const { titular, payloadCore } = buildEmissionPayload(body, quoteRes.data, product);
+  // 2. Normalizar datos del formulario y construir JSON para el core
+  const { payloadCore } = buildEmissionPayload(body, quoteRes.data, product);
 
-  // 4. Registrar intento inicial en WEBPORTAL.EMISION_WEB (STSEMI = 'PRO')
-  const created = await EmisionDB.create({
-    codCoti,
+  const codEmi = codCoti;
+
+  // 3. Invocar adapter de emisión del core (MOCK o ORACLE)
+  const coreRes = await coreEmissionAdapter.emitirEnCore({
+    codEmi,
     codProd: product.codProd,
-    tipoId: titular.tipoId,
-    numId: titular.numId,
-    nombre: titular.nombreCompleto,
-    email: titular.email,
-    telefono: titular.telefono,
-    datosEmisionJson: JSON.stringify(payloadCore),
-    codUsuCrea: body.codUsuCrea || "PORTALASEG",
+    payloadCore,
   });
-
-  if (!created?.success || !created.codEmi) {
-    throw opError(created?.error || "No se pudo registrar el inicio de la emisión.", 500);
-  }
-
-  const codEmi = created.codEmi;
-
-  // 5. Invocar adapter de emisión del core (MOCK o ORACLE)
-  let coreRes;
-  try {
-    coreRes = await coreEmissionAdapter.emitirEnCore({
-      codEmi,
-      codProd: product.codProd,
-      payloadCore,
-    });
-  } catch (err) {
-    await EmisionDB.markError(codEmi, err.message);
-    throw err;
-  }
-
-  // 6. Guardar datos del core y recibo pendiente de pago (STSEMI = 'PEP')
-  const updated = await EmisionDB.updateCoreResult(codEmi, coreRes);
-  if (!updated?.success) {
-    logger.warn("Emisión completada en core pero falló actualización en EMISION_WEB", "EmisionService.emitir", {
-      codEmi,
-      error: updated?.error,
-    });
-  }
 
   const referencia = payloadCore.codCotiRef;
   return {
