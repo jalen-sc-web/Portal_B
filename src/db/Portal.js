@@ -385,73 +385,33 @@ const getFuneralRate = async ({ indTipoPlan, familiares }) => {
   try {
     connection = await getAcselConnection();
 
-    const query = `
-      WITH fam AS (
-        SELECT ROWNUM AS ID_FAMILIAR,
-               REGEXP_SUBSTR(item, '[^:]+', 1, 1) AS COD_PARENT,
-               TO_DATE(REGEXP_SUBSTR(item, '[^:]+', 1, 2), 'YYYY-MM-DD') AS FEC_NAC
-        FROM (
-          SELECT REGEXP_SUBSTR(:familiares, '[^,]+', 1, LEVEL) AS item
-          FROM DUAL
-          CONNECT BY REGEXP_SUBSTR(:familiares, '[^,]+', 1, LEVEL) IS NOT NULL
-        )
-      )
-      SELECT pp.CODPLAN,
-             pp.REVPLAN,
-             pp.INDTIPOPLAN,
-             NVL(pp.DESCPLANPROD, 'Plan Funerario') AS DESCPLAN,
-             cp.CODCOBERT,
-             NVL(cr.DESCCOBERT, 'GASTOS FUNERARIOS') AS DESCCOBERT,
-             NVL(cp.MTODEDMIN, 0) AS DEDUCIBLE,
-             f.ID_FAMILIAR,
-             f.COD_PARENT AS CODPARENT,
-             PR.CALC_EDAD(SYSDATE, f.FEC_NAC, NVL(rpp.INDEDADACT, 'N')) AS EDADFAMILIAR,
-             pr.PRIMACOBERT,
-             pr.SUMAASEG,
-             pr.EDADINI,
-             pr.EDADFIN,
-             pr.MAXPARENT
-      FROM ${acselTable("PLAN_PROD")} pp
-      JOIN ${acselTable("COBERT_PLAN_PROD")} cp
-        ON cp.CODPROD = pp.CODPROD
-       AND cp.CODPLAN = pp.CODPLAN
-       AND cp.REVPLAN = pp.REVPLAN
-      LEFT JOIN ${acselTable("COBERT_RAMO")} cr
-        ON cr.CODRAMO = cp.CODRAMOPLAN
-       AND cr.CODCOBERT = cp.CODCOBERT
-      LEFT JOIN ${acselTable("RAMO_PLAN_PROD")} rpp
-        ON rpp.CODPROD = pp.CODPROD
-       AND rpp.CODPLAN = pp.CODPLAN
-       AND rpp.REVPLAN = pp.REVPLAN
-       AND rpp.CODRAMOPLAN = cp.CODRAMOPLAN
-      CROSS JOIN fam f
-      LEFT JOIN ${acselTable("PRIMA_COBERT_PROD")} pr
-        ON pr.CODPROD = pp.CODPROD
-       AND pr.CODPLAN = pp.CODPLAN
-       AND pr.REVPLAN = pp.REVPLAN
-       AND pr.CODRAMOPLAN = cp.CODRAMOPLAN
-       AND pr.CODCOBERT = cp.CODCOBERT
-       AND pr.CODPARENT = f.COD_PARENT
-       AND PR.CALC_EDAD(SYSDATE, f.FEC_NAC, NVL(rpp.INDEDADACT, 'N')) BETWEEN pr.EDADINI AND pr.EDADFIN
-      WHERE pp.CODPROD = '1010'
-        AND pp.STSPLAN = 'ACT'
-        AND pp.FECFINVIG > SYSDATE
-        AND pp.INDCOTIWEB = 'S'
-        AND pp.INDTIPOPLAN = :indTipoPlan
-        AND cp.INDCOBERTOBLIG = 'S'
-        AND cp.STSCOBERT = 'ACT'
-      ORDER BY pp.CODPLAN, pp.REVPLAN, cp.CODCOBERT, f.ID_FAMILIAR
-    `;
-
     const result = await connection.execute(
-      query,
-      { indTipoPlan, familiares },
-      { outFormat: oracledb.OUT_FORMAT_OBJECT },
+      `BEGIN
+         :cursor := WEBPORTAL.PR_PORTAL.OBTENER_TARIFA_FUN_COMPLETA(:familiares, :indTipoPlan);
+       END;`,
+      {
+        familiares: { val: familiares, type: oracledb.STRING },
+        indTipoPlan: { val: indTipoPlan, type: oracledb.STRING },
+        cursor: { type: oracledb.CURSOR, dir: oracledb.BIND_OUT },
+      },
+      {
+        outFormat: oracledb.OUT_FORMAT_OBJECT,
+      },
     );
+
+    const resultSet = result.outBinds.cursor;
+    const rawRows = await resultSet.getRows();
+    await resultSet.close();
+
+    const rows = rawRows.map((r) => ({
+      ...r,
+      ID_FAMILIAR: r.IDFAMILIAR ?? r.ID_FAMILIAR,
+      PRIMACOBERT: r.PRIMA ?? r.PRIMACOBERT,
+    }));
 
     return {
       status: true,
-      data: result.rows || [],
+      data: rows,
       message: "Tarifas funerarias obtenidas exitosamente.",
     };
   } catch (error) {

@@ -100,18 +100,26 @@ describe('Portal DB - Capa de Acceso a Datos de Acsel / Clientes (Mocks)', () =>
   });
 
   test('[S005-DPOR] Debería consultar tarifas funerarias en Acsel y cerrar la conexión', async () => {
-    const mockRows = [{ CODPLAN: '80', REVPLAN: '001', PRIMACOBERT: 21, SUMAASEG: 1000 }];
-    mockConnection.execute.mockResolvedValue({ rows: mockRows });
+    const mockRows = [{ CODPLAN: '80', REVPLAN: '001', ID_FAMILIAR: 1, PRIMACOBERT: 21, SUMAASEG: 1000 }];
+    const mockCursor = {
+      getRows: vi.fn().mockResolvedValue(mockRows),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    mockConnection.execute.mockResolvedValue({ outBinds: { cursor: mockCursor } });
 
     const result = await Portal.getFuneralRate({ indTipoPlan: 'I', familiares: '0001:1988-06-15' });
 
     expect(result.status).toBe(true);
     expect(result.data).toEqual(mockRows);
     expect(mockConnection.execute).toHaveBeenCalledWith(
-      expect.stringContaining('PRIMA_COBERT_PROD'),
-      { indTipoPlan: 'I', familiares: '0001:1988-06-15' },
+      expect.stringContaining('OBTENER_TARIFA_FUN_COMPLETA'),
+      expect.objectContaining({
+        indTipoPlan: expect.objectContaining({ val: 'I' }),
+        familiares: expect.objectContaining({ val: '0001:1988-06-15' }),
+      }),
       expect.anything()
     );
+    expect(mockCursor.close).toHaveBeenCalledTimes(1);
     expect(mockConnection.close).toHaveBeenCalledTimes(1);
   });
 
