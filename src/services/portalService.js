@@ -388,11 +388,7 @@ const buildFuneralRateResponse = async ({ indTipoPlan, normalized }) => {
   };
 };
 
-export const getFullRateDetails = async ({
-  codProd = "1007",
-  indTipoPlan,
-  familiares,
-}) => {
+const normalizeFamiliaresInput = (familiares) => {
   if (!familiares || !Array.isArray(familiares) || familiares.length === 0) {
     const error = new Error(
       "El campo familiares es requerido y debe ser un array con al menos un integrante.",
@@ -402,7 +398,7 @@ export const getFullRateDetails = async ({
     throw error;
   }
 
-  const normalized = familiares.map((fam) => {
+  return familiares.map((fam) => {
     if (!fam.codParent) {
       const error = new Error(
         "Cada familiar debe incluir un codParent y una fecha de nacimiento o edad válidos.",
@@ -418,10 +414,15 @@ export const getFullRateDetails = async ({
       edad: resolved.edad,
     };
   });
+};
 
-  if (String(codProd || "1007").trim() === "1010") {
-    return buildFuneralRateResponse({ indTipoPlan, normalized });
-  }
+export const getFuneralRateDetails = async ({ indTipoPlan, familiares }) => {
+  const normalized = normalizeFamiliaresInput(familiares);
+  return buildFuneralRateResponse({ indTipoPlan, normalized });
+};
+
+export const getFullRateDetails = async ({ familiares }) => {
+  const normalized = normalizeFamiliaresInput(familiares);
 
   const familiaresString = normalized
     .map((f) => `${f.codParent}:${f.fecnac}`)
@@ -572,7 +573,7 @@ export const getFullRateDetails = async ({
   };
 };
 
-export const saveQuoteDetails = async ({
+const buildValidatedQuotePayload = ({
   codProd,
   nombreAseg,
   telefono,
@@ -581,19 +582,18 @@ export const saveQuoteDetails = async ({
   sumaAseg,
   codInter,
   codOfiEmi,
-  hcmPlan,
+  plan,
   asegurados,
   coberturas,
   coberturasPorParentesco,
   codUsuCrea,
 }) => {
-  // 1. Validaciones de integridad básicas en la capa de servicio
   if (
     !codProd ||
     !nombreAseg ||
     prima === undefined ||
     prima === null ||
-    !hcmPlan
+    !plan
   ) {
     const error = new Error(
       "Los datos de cabecera y del plan son obligatorios.",
@@ -628,20 +628,18 @@ export const saveQuoteDetails = async ({
     codInter: codInter || null,
     codOfiEmi: codOfiEmi || null,
     stscot: "VAL",
-    codUsuCrea: codUsuCrea,
+    codUsuCrea,
 
-    // Detalle del plan (HCM / Funerario)
     hcmPlan: {
-      codProd: hcmPlan.codProd || codProd,
-      codPlan: hcmPlan.codPlan,
-      revPlan: hcmPlan.revplan || hcmPlan.revPlan || "01",
-      nombrePlan: hcmPlan.nombrePlan,
-      prima: Number(hcmPlan.prima),
-      sumaAseg: Number(hcmPlan.sumaAseg),
-      deducible: Number(hcmPlan.deducible || 0),
+      codProd: plan.codProd || codProd,
+      codPlan: plan.codPlan,
+      revPlan: plan.revplan || plan.revPlan || "01",
+      nombrePlan: plan.nombrePlan,
+      prima: Number(plan.prima),
+      sumaAseg: Number(plan.sumaAseg),
+      deducible: Number(plan.deducible || 0),
     },
 
-    // Lista de asegurados / familiares repetibles (titular, cónyuge, hijos múltiples)
     asegurados: asegurados.map((fam) => {
       const resolved = resolveFechaNacAndEdad(fam);
       return {
@@ -691,10 +689,9 @@ export const saveQuoteDetails = async ({
       };
     }),
   };
+};
 
-  // 3. Ejecución en la capa de base de datos (Modelo / Driver Oracle)
-  const result = await Portal.saveQuote(quotePayload);
-
+const handleSaveQuoteResult = (result) => {
   if (result.permissionError) {
     const error = new Error(result.permissionError);
     error.statusCode = 403;
@@ -712,7 +709,6 @@ export const saveQuoteDetails = async ({
     throw error;
   }
 
-  // 4. Retorno exitoso con el ID y la referencia generados en Oracle (`CODCOTI` y `CODCOTI_REF`)
   return {
     success: true,
     data: {
@@ -722,6 +718,70 @@ export const saveQuoteDetails = async ({
     message:
       "Cotización almacenada satisfactoriamente en el esquema WEBPORTAL.",
   };
+};
+
+export const saveQuoteDetails = async ({
+  codProd,
+  nombreAseg,
+  telefono,
+  email,
+  prima,
+  sumaAseg,
+  codInter,
+  codOfiEmi,
+  hcmPlan,
+  asegurados,
+  coberturas,
+  codUsuCrea,
+}) => {
+  const quotePayload = buildValidatedQuotePayload({
+    codProd,
+    nombreAseg,
+    telefono,
+    email,
+    prima,
+    sumaAseg,
+    codInter,
+    codOfiEmi,
+    plan: hcmPlan,
+    asegurados,
+    coberturas,
+    codUsuCrea,
+  });
+  const result = await Portal.saveQuote(quotePayload);
+  return handleSaveQuoteResult(result);
+};
+
+export const saveFuneralQuoteDetails = async ({
+  nombreAseg,
+  telefono,
+  email,
+  prima,
+  sumaAseg,
+  codInter,
+  codOfiEmi,
+  funPlan,
+  hcmPlan,
+  asegurados,
+  coberturas,
+  codUsuCrea,
+}) => {
+  const quotePayload = buildValidatedQuotePayload({
+    codProd: "1010",
+    nombreAseg,
+    telefono,
+    email,
+    prima,
+    sumaAseg,
+    codInter,
+    codOfiEmi,
+    plan: funPlan || hcmPlan,
+    asegurados,
+    coberturas,
+    codUsuCrea,
+  });
+  const result = await Portal.saveFuneralQuote(quotePayload);
+  return handleSaveQuoteResult(result);
 };
 
 export const getQuoteDetails = async ({ codCoti }) => {
@@ -844,10 +904,43 @@ export const emitPolicyDetails = async (payload) => {
   };
 };
 
+export const getFuneralQuoteDetails = async ({ codCoti }) => {
+  if (!codCoti || isNaN(Number(codCoti))) {
+    const error = new Error(
+      "El código de cotización (codCoti) es requerido y debe ser numérico.",
+    );
+    error.statusCode = 400;
+    error.isOperational = true;
+    throw error;
+  }
+
+  const result = await Portal.getFuneralQuoteById({ codCoti: Number(codCoti) });
+
+  if (!result.found) {
+    return {
+      found: false,
+      data: null,
+      message:
+        result.message ||
+        "No se encontró la cotización funeraria especificada para el proceso de emisión.",
+    };
+  }
+
+  return {
+    found: true,
+    data: result.data,
+    message:
+      result.message || "Cotización funeraria recuperada exitosamente para la emisión.",
+  };
+};
+
 export default {
   getOwnerDetails,
   getFullRateDetails,
+  getFuneralRateDetails,
   saveQuoteDetails,
+  saveFuneralQuoteDetails,
   getQuoteDetails,
-  emitPolicyDetails
+  emitPolicyDetails,
+  getFuneralQuoteDetails,
 };

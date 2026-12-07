@@ -134,14 +134,31 @@ export const getLvals = async (tipolval) => {
     return result.data;
 };
 
-export const getParents = async (codprod) => {
-    const cleanProd = codprod ? String(codprod).trim() : '';
-    const cacheKey = cleanProd ? `catalog_parents_${cleanProd}` : 'catalog_parents_PARENT';
+export const getParents = async () => {
+    const cacheKey = 'catalog_parents_PARENT';
     const cached = getFromCache(cacheKey);
     if (cached) return cached;
 
-    const result = await Valrep.getParent({ tipolval: 'PARENT', codprod: cleanProd || undefined });
+    const result = await Valrep.getParent();
     
+    if (result.error) {
+        const err = new Error(result.error);
+        err.statusCode = 500;
+        err.isOperational = true;
+        throw err;
+    }
+
+    setInCache(cacheKey, result.data);
+    return result.data;
+};
+
+export const getFuneralParents = async () => {
+    const cacheKey = 'catalog_parents_1010';
+    const cached = getFromCache(cacheKey);
+    if (cached) return cached;
+
+    const result = await Valrep.getFuneralParent();
+
     if (result.error) {
         const err = new Error(result.error);
         err.statusCode = 500;
@@ -159,5 +176,6 @@ export default {
     getCities,
     getMunicipalities,
     getLvals,
-    getParents
+    getParents,
+    getFuneralParents
 };

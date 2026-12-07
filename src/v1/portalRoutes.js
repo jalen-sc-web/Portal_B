@@ -11,6 +11,9 @@ router
     .post("/save-quote", portalController.saveQuote)
     .get("/get-quote/:codCoti", portalController.getQuote)
     .post("/emit-policy", portalController.emitPolicy)
+    .post("/funerario/full-rate", portalController.getFuneralFullRate)
+    .post("/funerario/save-quote", portalController.saveFuneralQuote)
+    .get("/funerario/get-quote/:codCoti", portalController.getFuneralQuote)
     .get("/cotizaciones/asegurado", verifyToken, quoteController.getInsuredQuotes)
     .get(
       "/cotizaciones/intermediario",

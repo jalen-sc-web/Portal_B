@@ -6,7 +6,11 @@ vi.mock('../../src/services/portalService.js', () => ({
   default: {
     getOwnerDetails: vi.fn(),
     getFullRateDetails: vi.fn(),
-    saveQuoteDetails: vi.fn()
+    getFuneralRateDetails: vi.fn(),
+    saveQuoteDetails: vi.fn(),
+    saveFuneralQuoteDetails: vi.fn(),
+    getQuoteDetails: vi.fn(),
+    getFuneralQuoteDetails: vi.fn()
   }
 }));
 
@@ -111,8 +115,8 @@ describe('Portal Routes - Rutas de Consulta de Titulares Acsel (HTTP)', () => {
     expect(res.body.message).toContain('requeridos');
   });
 
-  test('[C005-PORT] Debería retornar HTTP 200 con planes funerarios en POST /full-rate para codProd 1010', async () => {
-    portalService.getFullRateDetails.mockResolvedValue({
+  test('[C005-PORT] Debería retornar HTTP 200 con planes funerarios en POST /funerario/full-rate para codProd 1010', async () => {
+    portalService.getFuneralRateDetails.mockResolvedValue({
       found: true,
       data: {
         planes: [{ codPlan: '80', revPlan: '001', descPlan: '1.000$ TITULAR SOLO SERVFUNER', primaTotal: 21, sumaAsegurada: 1000, deducible: 0 }],
@@ -123,9 +127,8 @@ describe('Portal Routes - Rutas de Consulta de Titulares Acsel (HTTP)', () => {
     });
 
     const res = await request(app)
-      .post('/apixportal/api/v1/portal/full-rate')
+      .post('/apixportal/api/v1/portal/funerario/full-rate')
       .send({
-        codProd: '1010',
         indTipoPlan: 'I',
         familiares: [{ codParent: '0001', fechanac: '1988-06-15' }]
       });
@@ -133,28 +136,26 @@ describe('Portal Routes - Rutas de Consulta de Titulares Acsel (HTTP)', () => {
     expect(res.status).toBe(200);
     expect(res.body.status).toBe(true);
     expect(res.body.data.planes[0].codPlan).toBe('80');
-    expect(portalService.getFullRateDetails).toHaveBeenCalledWith({
-      codProd: '1010',
+    expect(portalService.getFuneralRateDetails).toHaveBeenCalledWith({
       indTipoPlan: 'I',
       familiares: [{ codParent: '0001', fechanac: '1988-06-15' }]
     });
   });
 
-  test('[C006-PORT] Debería retornar HTTP 201 al guardar cotización funeraria en POST /save-quote', async () => {
-    portalService.saveQuoteDetails.mockResolvedValue({
+  test('[C006-PORT] Debería retornar HTTP 201 al guardar cotización funeraria en POST /funerario/save-quote', async () => {
+    portalService.saveFuneralQuoteDetails.mockResolvedValue({
       success: true,
       data: { codCoti: 205, codCotiRef: '1010-205' },
       message: 'Cotización almacenada satisfactoriamente en el esquema WEBPORTAL.'
     });
 
     const res = await request(app)
-      .post('/apixportal/api/v1/portal/save-quote')
+      .post('/apixportal/api/v1/portal/funerario/save-quote')
       .send({
-        codProd: '1010',
         nombreAseg: 'MARIA LOPEZ',
         prima: 74,
         sumaAseg: 1000,
-        hcmPlan: { codProd: '1010', codPlan: '80', revplan: '002', nombrePlan: '1.000$ GRUPO FAMILIAR', prima: 74, sumaAseg: 1000, deducible: 0 },
+        funPlan: { codProd: '1010', codPlan: '80', revplan: '002', nombrePlan: '1.000$ GRUPO FAMILIAR', prima: 74, sumaAseg: 1000, deducible: 0 },
         asegurados: [{ codParent: '0002', fechanac: '1988-06-15', prima: 74 }],
         coberturas: [{ codCobert: '1001', descCobert: 'GASTOS FUNERARIOS', sumaAsegCob: 1000, deducible: 0, primaCob: 74 }]
       });

@@ -482,7 +482,10 @@ const getFuneralRate = async ({ indTipoPlan, familiares }) => {
   }
 };
 
-export const saveQuote = async (data) => {
+const saveQuoteInTables = async (
+  data,
+  { detailTable, asegTable, cobTable, logLabel = "SAVEQUOTE" },
+) => {
   if (!data) {
     return {
       status: false,
@@ -490,14 +493,8 @@ export const saveQuote = async (data) => {
     };
   }
 
-  const {
-    codProd,
-    prima,
-    hcmPlan,
-    asegurados,
-    coberturas,
-    coberturasPorParentesco,
-  } = data;
+  const planData = data.funPlan || data.hcmPlan;
+  const { codProd, prima, asegurados, coberturas } = data;
 
   const nombreAseg = data.nombreAseg
     ? String(data.nombreAseg).toUpperCase()
@@ -525,7 +522,7 @@ export const saveQuote = async (data) => {
     };
   }
 
-  if (!hcmPlan || !hcmPlan.codPlan) {
+  if (!planData || !planData.codPlan) {
     return {
       status: false,
       message: "LOS DATOS DEL PLAN (CODPLAN) SON OBLIGATORIOS.",
@@ -558,7 +555,7 @@ export const saveQuote = async (data) => {
 
     // 2. INSERTAR CABECERA EN WEBPORTAL.COTIZACIONES
     const insertCotizacionQuery = `
-      INSERT INTO WEBPORTAL.COTIZACIONES (
+      INSERT INTO ${portalTable("COTIZACIONES")} (
         CODCOTI_REF, CODPROD, NOMBRE_ASEG, TELEFONO, EMAIL, 
         PRIMA, SUMA_ASEG, CODINTER, CODOFIEMI, STSCOT, FECHACREA, CODUSUCREA
       ) VALUES (
@@ -589,15 +586,15 @@ export const saveQuote = async (data) => {
     // 3. ACTUALIZAR EL CODCOTI_REF COMBINANDO EL CODPROD + EL CODCOTI RECIÉN GENERADO
     const codCotiRef = `${codProd}-${codCoti}`;
     const updateRefQuery = `
-      UPDATE WEBPORTAL.COTIZACIONES 
+      UPDATE ${portalTable("COTIZACIONES")}
       SET CODCOTI_REF = :codCotiRef 
       WHERE CODCOTI = :codCoti
     `;
     await connection.execute(updateRefQuery, { codCotiRef, codCoti });
 
-    // 4. INSERTAR DETALLE EN WEBPORTAL.COTIZACION_HCM
-    const insertHcmQuery = `
-      INSERT INTO WEBPORTAL.COTIZACION_HCM (
+    // 4. INSERTAR DETALLE DEL PLAN EN LA TABLA DEL PRODUCTO
+    const insertPlanQuery = `
+      INSERT INTO ${detailTable} (
         CODCOTI, CODPROD, CODPLAN, REVPLAN, NOMBREPLAN, 
         PRIMA, SUMA_ASEG, DEDUCIBLE, FECHACREA, CODUSUCREA
       ) VALUES (
@@ -605,23 +602,23 @@ export const saveQuote = async (data) => {
         :prima, :sumaAseg, :deducible, SYSTIMESTAMP, :codUsuCrea
       )
     `;
-    await connection.execute(insertHcmQuery, {
+    await connection.execute(insertPlanQuery, {
       codCoti,
-      codProd: hcmPlan.codProd || codProd,
-      codPlan: hcmPlan.codPlan,
-      revPlan: hcmPlan.revPlan || hcmPlan.revplan || "01",
-      nombrePlan: hcmPlan.nombrePlan
-        ? String(hcmPlan.nombrePlan).toUpperCase()
+      codProd: planData.codProd || codProd,
+      codPlan: planData.codPlan,
+      revPlan: planData.revPlan || planData.revplan || "01",
+      nombrePlan: planData.nombrePlan
+        ? String(planData.nombrePlan).toUpperCase()
         : null,
-      prima: hcmPlan.prima,
-      sumaAseg: hcmPlan.sumaAseg,
-      deducible: hcmPlan.deducible !== undefined ? hcmPlan.deducible : null,
+      prima: planData.prima,
+      sumaAseg: planData.sumaAseg,
+      deducible: planData.deducible !== undefined ? planData.deducible : null,
       codUsuCrea,
     });
 
-    // 5. INSERTAR ASEGURADOS / FAMILIARES MÚLTIPLES EN WEBPORTAL.COTIZACION_HCM_ASEG (Usando FECNAC)
+    // 5. INSERTAR ASEGURADOS / FAMILIARES MÚLTIPLES (Usando FECNAC)
     const insertAsegQuery = `
-      INSERT INTO WEBPORTAL.COTIZACION_HCM_ASEG (
+      INSERT INTO ${asegTable} (
         CODCOTI, CODPARENT, FECNAC, PRIMA, FECHACREA, CODUSUCREA
       ) VALUES (
         :codCoti, :codParent, TO_DATE(:fecnac, 'YYYY-MM-DD'), :prima, SYSTIMESTAMP, :codUsuCrea
@@ -655,8 +652,8 @@ export const saveQuote = async (data) => {
     });
 
     const insertCobQuery = `
-      INSERT INTO WEBPORTAL.COTIZACION_HCM_COB (
-        CODCOTI, CODCOBERT, CODPARENT, NROASE, DESCCOBERT, SUMAASEG_COB, DEDUCIBLE, PRIMA_COB, FECHACREA, CODUSUCREA
+      INSERT INTO ${cobTable} (
+        CODCOTI, CODCOBERT, DESCCOBERT, SUMAASEG_COB, DEDUCIBLE, PRIMA_COB, FECHACREA, CODUSUCREA
       ) VALUES (
         :codCoti, :codCobert, :codParent, :nroAse, :descCobert, :sumaAsegCob, :deducible, :primaCob, SYSTIMESTAMP, :codUsuCrea
       )
@@ -714,7 +711,7 @@ export const saveQuote = async (data) => {
       try {
         await connection.rollback();
       } catch (rbErr) {
-        logger.error("ERROR AL REALIZAR ROLLBACK EN SAVEQUOTE:", rbErr);
+        logger.error(`ERROR AL REALIZAR ROLLBACK EN ${logLabel}:`, rbErr);
       }
     }
     logger.error("ERROR AL GUARDAR LA COTIZACIÓN EN ORACLE:", error);
@@ -730,7 +727,7 @@ export const saveQuote = async (data) => {
         await connection.close();
       } catch (closeErr) {
         logger.error(
-          "ERROR AL CERRAR LA CONEXIÓN A ORACLE EN SAVEQUOTE:",
+          `ERROR AL CERRAR LA CONEXIÓN A ORACLE EN ${logLabel}:`,
           closeErr,
         );
       }
@@ -738,7 +735,41 @@ export const saveQuote = async (data) => {
   }
 };
 
-const getQuoteById = async ({ codCoti }) => {
+export const saveQuote = async (data) => {
+  return saveQuoteInTables(data, {
+    detailTable: portalTable("COTIZACION_HCM"),
+    asegTable: portalTable("COTIZACION_HCM_ASEG"),
+    cobTable: portalTable("COTIZACION_HCM_COB"),
+    logLabel: "SAVEQUOTE",
+  });
+};
+
+export const saveFuneralQuote = async (data) => {
+  if (!data) {
+    return {
+      status: false,
+      message: "EL PAYLOAD DE LA COTIZACIÓN ESTÁ VACÍO.",
+    };
+  }
+  return saveQuoteInTables(
+    { ...data, codProd: "1010" },
+    {
+      detailTable: portalTable("COTIZACION_FUN"),
+      asegTable: portalTable("COTIZACION_FUN_ASEG"),
+      cobTable: portalTable("COTIZACION_FUN_COB"),
+      logLabel: "SAVEFUNERALQUOTE",
+    },
+  );
+};
+
+const getQuoteFromTables = async ({
+  codCoti,
+  codProdFilter = null,
+  detailTable,
+  asegTable,
+  cobTable,
+  includeFunPlanAlias = false,
+}) => {
   if (!codCoti || isNaN(Number(codCoti))) {
     const error = new Error(
       "El código de cotización (codCoti) es requerido y debe ser numérico.",
@@ -753,14 +784,18 @@ const getQuoteById = async ({ codCoti }) => {
   try {
     connection = await getPortalConnection();
 
+    const prodCondition = codProdFilter ? " AND CODPROD = :codProdFilter" : "";
     const queryCotizacion = `
             SELECT CODCOTI, CODCOTI_REF, CODPROD, NOMBRE_ASEG, TELEFONO, EMAIL, PRIMA, SUMA_ASEG
-            FROM WEBPORTAL.COTIZACIONES
-            WHERE CODCOTI = :codCoti
+            FROM ${portalTable("COTIZACIONES")}
+            WHERE CODCOTI = :codCoti${prodCondition}
         `;
+    const cotiBinds = codProdFilter
+      ? { codCoti: Number(codCoti), codProdFilter }
+      : { codCoti: Number(codCoti) };
     const cotiRes = await connection.execute(
       queryCotizacion,
-      { codCoti: Number(codCoti) },
+      cotiBinds,
       { outFormat: oracledb.OUT_FORMAT_OBJECT },
     );
 
@@ -775,21 +810,21 @@ const getQuoteById = async ({ codCoti }) => {
 
     const coti = cotiRes.rows[0];
 
-    const queryHcm = `
+    const queryPlan = `
             SELECT CODPROD, CODPLAN, REVPLAN, NOMBREPLAN, PRIMA, SUMA_ASEG, DEDUCIBLE
-            FROM WEBPORTAL.COTIZACION_HCM
+            FROM ${detailTable}
             WHERE CODCOTI = :codCoti
         `;
-    const hcmRes = await connection.execute(
-      queryHcm,
+    const planRes = await connection.execute(
+      queryPlan,
       { codCoti: Number(codCoti) },
       { outFormat: oracledb.OUT_FORMAT_OBJECT },
     );
-    const hcmPlan = hcmRes.rows[0] || {};
+    const planRow = planRes.rows[0] || {};
 
     const queryAseg = `
             SELECT CODASEG, CODPARENT, FECNAC, PRIMA
-            FROM WEBPORTAL.COTIZACION_HCM_ASEG
+            FROM ${asegTable}
             WHERE CODCOTI = :codCoti
         `;
     const asegRes = await connection.execute(
@@ -878,6 +913,16 @@ const getQuoteById = async ({ codCoti }) => {
       { outFormat: oracledb.OUT_FORMAT_OBJECT },
     );
 
+    const mappedPlan = {
+      codProd: planRow.CODPROD || coti.CODPROD,
+      codPlan: planRow.CODPLAN,
+      revplan: planRow.REVPLAN,
+      nombrePlan: planRow.NOMBREPLAN,
+      prima: Number(planRow.PRIMA || coti.PRIMA || 0),
+      sumaAseg: Number(planRow.SUMA_ASEG || coti.SUMA_ASEG || 0),
+      deducible: Number(planRow.DEDUCIBLE || 0),
+    };
+
     const quoteData = {
       codCoti: Number(coti.CODCOTI),
       codCotiRef: coti.CODCOTI_REF,
@@ -888,15 +933,8 @@ const getQuoteById = async ({ codCoti }) => {
       prima: Number(coti.PRIMA || 0),
       sumaAseg: Number(coti.SUMA_ASEG || 0),
 
-      hcmPlan: {
-        codProd: hcmPlan.CODPROD || coti.CODPROD,
-        codPlan: hcmPlan.CODPLAN,
-        revplan: hcmPlan.REVPLAN,
-        nombrePlan: hcmPlan.NOMBREPLAN,
-        prima: Number(hcmPlan.PRIMA || coti.PRIMA || 0),
-        sumaAseg: Number(hcmPlan.SUMA_ASEG || coti.SUMA_ASEG || 0),
-        deducible: Number(hcmPlan.DEDUCIBLE || 0),
-      },
+      ...(includeFunPlanAlias ? { funPlan: mappedPlan } : {}),
+      hcmPlan: mappedPlan,
 
       asegurados: aseguradosMapeados.map((fam) => ({
         codAseg: fam.codAseg,
@@ -1016,6 +1054,26 @@ const emitPolicy = async (payload) => {
   }
 };
 
+const getQuoteById = async ({ codCoti }) => {
+  return getQuoteFromTables({
+    codCoti,
+    detailTable: portalTable("COTIZACION_HCM"),
+    asegTable: portalTable("COTIZACION_HCM_ASEG"),
+    cobTable: portalTable("COTIZACION_HCM_COB"),
+  });
+};
+
+const getFuneralQuoteById = async ({ codCoti }) => {
+  return getQuoteFromTables({
+    codCoti,
+    codProdFilter: "1010",
+    detailTable: portalTable("COTIZACION_FUN"),
+    asegTable: portalTable("COTIZACION_FUN_ASEG"),
+    cobTable: portalTable("COTIZACION_FUN_COB"),
+    includeFunPlanAlias: true,
+  });
+};
+
 export default {
   getOwner,
   getRolesByCedula,
@@ -1023,5 +1081,8 @@ export default {
   getFuneralRate,
   saveQuote,
   getQuoteById,
-  emitPolicy
+  emitPolicy,
+  saveFuneralQuote,
+  getQuoteById,
+  getFuneralQuoteById
 };
