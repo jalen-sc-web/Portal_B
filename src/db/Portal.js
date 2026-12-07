@@ -496,7 +496,12 @@ const saveQuoteInTables = async (
     };
   }
 
-  if (!Array.isArray(coberturas) || coberturas.length === 0) {
+  const listaCoberturas =
+    Array.isArray(coberturasPorParentesco) && coberturasPorParentesco.length > 0
+      ? coberturasPorParentesco
+      : coberturas;
+
+  if (!Array.isArray(listaCoberturas) || listaCoberturas.length === 0) {
     return {
       status: false,
       message: "LA COTIZACIÓN DEBE CONTENER EL DESGLOSE DE COBERTURAS.",
@@ -595,34 +600,57 @@ const saveQuoteInTables = async (
       });
     }
 
-    // 6. INSERTAR COBERTURAS DEL PLAN
+    // 6. INSERTAR COBERTURAS SEPARADAS POR PARENTESCO / NROASE EN WEBPORTAL.COTIZACION_HCM_COB
+    const planCod = hcmPlan.codPlan;
+    const planRev = hcmPlan.revPlan || hcmPlan.revplan || null;
+
+    const coberturasDelPlan = listaCoberturas.filter((cob) => {
+      const matchPlan = !cob.codPlan || String(cob.codPlan) === String(planCod);
+      const matchRev =
+        !cob.revPlan || !planRev || String(cob.revPlan) === String(planRev);
+      return matchPlan && matchRev;
+    });
+
     const insertCobQuery = `
       INSERT INTO ${cobTable} (
         CODCOTI, CODCOBERT, DESCCOBERT, SUMAASEG_COB, DEDUCIBLE, PRIMA_COB, FECHACREA, CODUSUCREA
       ) VALUES (
-        :codCoti, :codCobert, :descCobert, :sumaAsegCob, :deducible, :primaCob, SYSTIMESTAMP, :codUsuCrea
+        :codCoti, :codCobert, :codParent, :nroAse, :descCobert, :sumaAsegCob, :deducible, :primaCob, SYSTIMESTAMP, :codUsuCrea
       )
     `;
 
-    for (const cob of coberturas) {
+    for (const cob of coberturasDelPlan) {
+      const nroAseVal =
+        cob.nroAse !== undefined && cob.nroAse !== null
+          ? Number(cob.nroAse)
+          : cob.nroase !== undefined && cob.nroase !== null
+            ? Number(cob.nroase)
+            : null;
+
       await connection.execute(insertCobQuery, {
         codCoti,
-        codCobert: cob.codCobert,
-        descCobert: cob.descCobert
-          ? String(cob.descCobert).toUpperCase()
+        codCobert: cob.codCobert ?? cob.cod,
+        codParent: cob.codParent ?? cob.codparent ?? null,
+        nroAse: nroAseVal,
+        descCobert: (cob.descCobert ?? cob.desc)
+          ? String(cob.descCobert ?? cob.desc).toUpperCase()
           : null,
         sumaAsegCob:
           cob.sumaAsegCob !== undefined && cob.sumaAsegCob !== null
-            ? cob.sumaAsegCob
-            : null,
+            ? Number(cob.sumaAsegCob)
+            : cob.sumaAseg !== undefined && cob.sumaAseg !== null
+              ? Number(cob.sumaAseg)
+              : 0,
         deducible:
           cob.deducible !== undefined && cob.deducible !== null
-            ? cob.deducible
-            : null,
+            ? Number(cob.deducible)
+            : 0,
         primaCob:
           cob.primaCob !== undefined && cob.primaCob !== null
-            ? cob.primaCob
-            : null,
+            ? Number(cob.primaCob)
+            : cob.prima !== undefined && cob.prima !== null
+              ? Number(cob.prima)
+              : 0,
         codUsuCrea,
       });
     }
@@ -834,9 +862,10 @@ const getQuoteFromTables = async ({
     }
 
     const queryCob = `
-            SELECT CODCOBERT, DESCCOBERT, SUMAASEG_COB, DEDUCIBLE, PRIMA_COB
-            FROM ${cobTable}
+            SELECT CODCOBERT, CODPARENT, NROASE, DESCCOBERT, SUMAASEG_COB, DEDUCIBLE, PRIMA_COB
+            FROM WEBPORTAL.COTIZACION_HCM_COB
             WHERE CODCOTI = :codCoti
+            ORDER BY NROASE NULLS LAST, CODCOBERT
         `;
     const cobRes = await connection.execute(
       queryCob,
@@ -875,8 +904,10 @@ const getQuoteFromTables = async ({
         prima: fam.prima,
       })),
 
-      coberturas: cobRes.rows.map((cob) => ({
+      coberturas: (cobRes.rows || []).map((cob) => ({
         codCobert: cob.CODCOBERT,
+        codParent: cob.CODPARENT || null,
+        nroAse: cob.NROASE !== undefined && cob.NROASE !== null ? Number(cob.NROASE) : null,
         descCobert: cob.DESCCOBERT,
         sumaAsegCob: Number(cob.SUMAASEG_COB || 0),
         deducible: Number(cob.DEDUCIBLE || 0),
@@ -905,6 +936,84 @@ const getQuoteFromTables = async ({
   }
 };
 
+const emitPolicy = async (payload) => {
+  const query = `
+    BEGIN
+      webportal.pr_portal.emitir(
+        :p_json,
+        :nidepol,
+        :nnumfinanc
+      );
+    END;
+  `;
+
+  let connection;
+  try {
+    connection = await getAcselConnection();
+
+    const jsonPayload = typeof payload === "string" ? payload : JSON.stringify(payload);
+
+    const binds = {
+      p_json: {
+        type: oracledb.CLOB,
+        dir: oracledb.BIND_IN,
+        val: jsonPayload,
+      },
+      nidepol: {
+        type: oracledb.NUMBER,
+        dir: oracledb.BIND_INOUT,
+        val: null,
+      },
+      nnumfinanc: {
+        type: oracledb.NUMBER,
+        dir: oracledb.BIND_INOUT,
+        val: null,
+      },
+    };
+
+    const result = await connection.execute(query, binds, {
+      autoCommit: true,
+    });
+
+    const idepol = result.outBinds?.nidepol ?? null;
+    const numfinanc = result.outBinds?.nnumfinanc ?? null;
+
+    let numpol = null;
+    if (idepol) {
+      const polRes = await connection.execute(
+        `SELECT NUMPOL FROM ${acselTable('"POLIZA"')} WHERE IDEPOL = :idepol`,
+        { idepol: Number(idepol) },
+        { outFormat: oracledb.OUT_FORMAT_OBJECT }
+      );
+      if (polRes.rows && polRes.rows.length > 0) {
+        numpol = polRes.rows[0].NUMPOL ?? null;
+      }
+    }
+
+    return {
+      data: {
+        idepol: idepol !== null ? Number(idepol) : null,
+        numfinanc: numfinanc !== null ? Number(numfinanc) : null,
+        numpol,
+      },
+    };
+  } catch (error) {
+    console.error("Error al emitir póliza en Acsel (emitPolicy):", error);
+    return {
+      error: "ERROR EN LA BASE DE DATOS AL EMITIR LA PÓLIZA",
+      rawError: error,
+    };
+  } finally {
+    if (connection) {
+      try {
+        await connection.close();
+      } catch (err) {
+        console.error("Error al cerrar conexión de emisión:", err);
+      }
+    }
+  }
+};
+
 const getQuoteById = async ({ codCoti }) => {
   return getQuoteFromTables({
     codCoti,
@@ -925,46 +1034,14 @@ const getFuneralQuoteById = async ({ codCoti }) => {
   });
 };
 
-const getParent = async () => {
-  const query = `
-        SELECT CODLVAL, DESCRIP
-        FROM ${acselTable('"LVAL"')}
-        WHERE TIPOLVAL = 'PARENT'
-          AND CODLVAL IN ('0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008')
-        ORDER BY CODLVAL
-    `;
-
-  let connection;
-  try {
-    connection = await getAcselConnection();
-    const result = await connection.execute(
-      query,
-      {},
-      {
-        outFormat: oracledb.OUT_FORMAT_OBJECT,
-      },
-    );
-    return { data: result.rows || [] };
-  } catch (error) {
-    console.error("Error en consulta catálogo Acsel (getParent):", error);
-    return { data: [] };
-  } finally {
-    if (connection) {
-      try {
-        await connection.close();
-      } catch (err) {
-        console.error("Error al cerrar conexión de catálogo:", err);
-      }
-    }
-  }
-};
-
 export default {
   getOwner,
   getRolesByCedula,
   getFullRate,
   getFuneralRate,
   saveQuote,
+  getQuoteById,
+  emitPolicy,
   saveFuneralQuote,
   getQuoteById,
   getFuneralQuoteById
