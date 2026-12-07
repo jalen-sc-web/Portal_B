@@ -131,22 +131,27 @@ export const getById = async (codEmi) => {
   }
 };
 
-export const findActiveByCodCoti = async (codCoti) => {
+export const findActiveByCodCoti = async (codCoti, codProd = null) => {
   let connection;
   try {
     connection = await getPortalConnection();
     const table = portalTable("EMISION_WEB");
+    const hasCodProd = codProd !== null && codProd !== undefined && String(codProd).trim() !== "";
+    const prodFilter = hasCodProd ? "\n        AND CODPROD = :codProd" : "";
     const sql = `
       SELECT ${EMISION_COLUMNS}
       FROM ${table}
-      WHERE CODCOTI = :codCoti
+      WHERE CODCOTI = :codCoti${prodFilter}
         AND STSEMI IN ('PRO', 'PEP', 'PAG')
       ORDER BY CODEMI DESC
       FETCH FIRST 1 ROWS ONLY
     `;
+    const binds = hasCodProd
+      ? { codCoti: Number(codCoti), codProd: String(codProd).trim() }
+      : { codCoti: Number(codCoti) };
     const result = await connection.execute(
       sql,
-      { codCoti: Number(codCoti) },
+      binds,
       { outFormat: oracledb.OUT_FORMAT_OBJECT },
     );
     return { data: result.rows?.[0] || null };

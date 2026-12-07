@@ -81,26 +81,59 @@ describe("CoreEmissionAdapter", () => {
     expect(mockConn.close).toHaveBeenCalledTimes(1);
   });
 
-  test("debería mapear binds OUT cuando ORACLE responde exitosamente", async () => {
+  test("debería traducir ORA-20230 de EMITIR_FUN a error operativo 422", async () => {
     process.env.EMISION_MODE = "ORACLE";
-    process.env.EMISION_CORE_PROC_1010 = "CONSSEG.PKG_REAL.EMITIR_FUN";
+    process.env.EMISION_CORE_PROC_1010 = "WEBPORTAL.PR_PORTAL.EMITIR_FUN";
 
     const mockConn = {
-      execute: vi.fn().mockResolvedValue({
-        outBinds: {
-          p_idecot: 551,
-          p_idepol: 7788,
-          p_numfinanc: null,
-          p_codprod: "1010",
-          p_codofiemi: "100101",
-          p_numpol: 9012,
-          p_ideop: 3344,
-          p_stspol: "ACT",
-          p_numrecibo: "REC-9012",
-          p_mtorecibo: 75.25,
-          p_codmoneda: "USD",
-        },
+      execute: vi.fn().mockRejectedValue({
+        errorNum: 20230,
+        message: "ORA-20230: PASO [VALIDACION $.asegurados FUN]: El plan funerario familiar admite máximo 6 asegurados.",
       }),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    getAcselConnection.mockResolvedValue(mockConn);
+
+    await expect(
+      coreEmissionAdapter.emitirEnCore({
+        codEmi: 13,
+        codProd: "1010",
+        payloadCore: { prima: 75.25 },
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 422,
+      isOperational: true,
+      message: "El plan funerario familiar admite máximo 6 asegurados.",
+    });
+    expect(mockConn.close).toHaveBeenCalledTimes(1);
+  });
+
+  test("debería mapear binds IN OUT de PR_PORTAL.EMITIR_FUN y enriquecer desde CONSSEG.POLIZA", async () => {
+    process.env.EMISION_MODE = "ORACLE";
+    process.env.EMISION_CORE_PROC_1010 = "WEBPORTAL.PR_PORTAL.EMITIR_FUN";
+
+    const mockConn = {
+      execute: vi
+        .fn()
+        .mockResolvedValueOnce({
+          outBinds: {
+            nidepol: 7788,
+            nnumfinanc: null,
+          },
+        })
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              IDEPOL: 7788,
+              NUMPOL: 9012,
+              CODPROD: "1010",
+              CODOFIEMI: "100101",
+              STSPOL: "VAL",
+              IDECOT: 551,
+              CODMONEDA: "DL",
+            },
+          ],
+        }),
       close: vi.fn().mockResolvedValue(undefined),
     };
     getAcselConnection.mockResolvedValue(mockConn);
@@ -108,14 +141,19 @@ describe("CoreEmissionAdapter", () => {
     const res = await coreEmissionAdapter.emitirEnCore({
       codEmi: 12,
       codProd: "1010",
-      payloadCore: { prima: 75.25 },
+      payloadCore: { codCotiWeb: 551, codProd: "1010", prima: 75.25 },
     });
 
     expect(res.modoEmision).toBe("ORACLE");
     expect(res.idecotCore).toBe(551);
     expect(res.idepol).toBe(7788);
-    expect(res.numRecibo).toBe("REC-9012");
+    expect(res.numpol).toBe(9012);
+    expect(res.codProd).toBe("1010");
+    expect(res.stspol).toBe("VAL");
+    expect(res.numRecibo).toBe("1010-100101-9012");
     expect(res.montoRecibo).toBe(75.25);
+    expect(res.moneda).toBe("USD");
+    expect(mockConn.execute).toHaveBeenCalledTimes(2);
     expect(mockConn.close).toHaveBeenCalledTimes(1);
   });
 });

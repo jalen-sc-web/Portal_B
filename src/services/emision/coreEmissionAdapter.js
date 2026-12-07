@@ -1,4 +1,5 @@
-import { getAcselConnection } from "../../config/database.js";
+import oracledb from "oracledb";
+import { acselTable, getAcselConnection } from "../../config/database.js";
 import { logger, serializeError } from "../../utils/logger.js";
 import {
   buildBinds,
@@ -14,11 +15,17 @@ const sleep = (ms) =>
 export const getEmissionMode = () =>
   String(process.env.EMISION_MODE || "MOCK").trim().toUpperCase();
 
-const stripOracleErrorPrefix = (msg) =>
-  String(msg || "")
-    .replace(/^ORA-20\d{3}:\s*/i, "")
-    .split(/\r?\n/)[0]
+const stripOracleErrorPrefix = (msg) => {
+  const firstLine = String(msg || "").split(/\r?\n/)[0].trim();
+  const pasoMatch = firstLine.match(/PASO\s*\[[^\]]+\]:\s*(.+)$/i);
+  if (pasoMatch?.[1]) {
+    return pasoMatch[1].replace(/\s*\|\s*ORA-\d+.*$/, "").trim();
+  }
+  return firstLine
+    .replace(/^(?:ORA-20\d{3}:\s*)+/i, "")
+    .replace(/^Error procesando codcoti(?:\s+funerario)?\s+\d+:\s*(?:ORA-20\d{3}:\s*)?/i, "")
     .trim();
+};
 
 const isTimeoutError = (err) => {
   const code = String(err?.code || "");
@@ -83,7 +90,29 @@ export const emitirEnCore = async ({ codEmi, codProd, payloadCore }) => {
     const binds = buildBinds(payloadCore);
 
     const result = await connection.execute(plsql, binds, { autoCommit: true });
-    const mapped = mapOutBinds(result.outBinds);
+
+    let polizaRow = null;
+    const idepolGenerado = result?.outBinds?.nidepol;
+    if (idepolGenerado != null) {
+      try {
+        const polizaRes = await connection.execute(
+          `SELECT IDEPOL, NUMPOL, CODPROD, CODOFIEMI, STSPOL, IDECOT, CODMONEDA
+           FROM ${acselTable("POLIZA")}
+           WHERE IDEPOL = :idepol`,
+          { idepol: Number(idepolGenerado) },
+          { outFormat: oracledb.OUT_FORMAT_OBJECT },
+        );
+        polizaRow = polizaRes?.rows?.[0] || null;
+      } catch (polizaErr) {
+        logger.warn(
+          "No se pudo consultar CONSSEG.POLIZA tras emitir; se usarán los datos base del payload.",
+          "CoreEmissionAdapter.emitir",
+          { codEmi, idepol: idepolGenerado, error: serializeError(polizaErr) },
+        );
+      }
+    }
+
+    const mapped = mapOutBinds(result.outBinds, polizaRow, payloadCore);
 
     logger.info("Emisión procesada en CONSSEG (ORACLE)", "CoreEmissionAdapter.emitir", {
       codEmi,
@@ -111,7 +140,7 @@ export const emitirEnCore = async ({ codEmi, codProd, payloadCore }) => {
       throw err;
     }
 
-    if (err?.errorNum >= 20000 && err?.errorNum <= 20099) {
+    if (err?.errorNum >= 20000 && err?.errorNum <= 20299) {
       const bizErr = new Error(
         stripOracleErrorPrefix(err.message) ||
           "El core rechazó la emisión por reglas de negocio.",

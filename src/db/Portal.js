@@ -746,7 +746,8 @@ const getQuoteFromTables = async ({
 
     const prodCondition = codProdFilter ? " AND CODPROD = :codProdFilter" : "";
     const queryCotizacion = `
-            SELECT CODCOTI, CODCOTI_REF, CODPROD, NOMBRE_ASEG, TELEFONO, EMAIL, PRIMA, SUMA_ASEG
+            SELECT CODCOTI, CODCOTI_REF, CODPROD, NOMBRE_ASEG, TELEFONO, EMAIL, PRIMA, SUMA_ASEG,
+                   CODINTER, CODOFIEMI, CODUSUCREA
             FROM ${portalTable("COTIZACIONES")}
             WHERE CODCOTI = :codCoti${prodCondition}
         `;
@@ -892,6 +893,9 @@ const getQuoteFromTables = async ({
       email: coti.EMAIL,
       prima: Number(coti.PRIMA || 0),
       sumaAseg: Number(coti.SUMA_ASEG || 0),
+      codInter: coti.CODINTER || "000001",
+      codOfiEmi: coti.CODOFIEMI || "100101",
+      codUsuCrea: coti.CODUSUCREA || "PORTALASEG",
 
       ...(includeFunPlanAlias ? { funPlan: mappedPlan } : {}),
       hcmPlan: mappedPlan,

@@ -32,9 +32,15 @@ const validationError = (message) => {
 };
 
 export const buildEmissionPayload = (body = {}, quoteData = {}, product = {}) => {
+  const codProd = String(product.codProd || quoteData.codProd || "");
   const rawAsegurados = Array.isArray(body.asegurados) ? body.asegurados : [];
   if (rawAsegurados.length === 0) {
     throw validationError("Debe incluir al menos un asegurado (titular) para emitir.");
+  }
+  if (codProd === "1010" && rawAsegurados.length > 6) {
+    throw validationError(
+      "El plan funerario familiar admite máximo 6 asegurados (titular y 5 familiares).",
+    );
   }
 
   const titularRaw = rawAsegurados[0];
@@ -68,14 +74,16 @@ export const buildEmissionPayload = (body = {}, quoteData = {}, product = {}) =>
   }
 
   const aseguradosNormalizados = rawAsegurados.map((p, idx) => {
+    const pTipoId = String(p.documentType || p.tipoId || "V").trim().toUpperCase();
     const docNum = cleanDigits(p.documentNumber || p.numId);
     const fName = String(p.firstName || p.nombres || "").trim();
     const lName = String(p.lastName || p.apellidos || "").trim();
-    const fecNac = normalizeDateYmd(p.birthDate || p.fecNac);
+    const fecNac = normalizeDateYmd(p.birthDate || p.fecNac || p.fchnac);
     const sexo = normalizeSexo(p.sex || p.sexo);
     const edoCivil = normalizeEdoCivil(p.civilStatus || p.edoCivil);
+    const esMenorSinCedula = idx > 0 && pTipoId === "M";
 
-    if (!docNum || docNum.length < 6) {
+    if (!esMenorSinCedula && (!docNum || docNum.length < 6)) {
       throw validationError(`El asegurado #${idx + 1} requiere un número de documento válido.`);
     }
     if (!fName || !lName) {
@@ -85,56 +93,149 @@ export const buildEmissionPayload = (body = {}, quoteData = {}, product = {}) =>
       throw validationError(`El asegurado #${idx + 1} requiere fecha de nacimiento.`);
     }
 
+    const fNameUp = fName.toUpperCase();
+    const lNameUp = lName.toUpperCase();
+    const codPais = String(p.country || "001");
+    const codEstado = String(p.state || "").trim();
+    const codCiudad = String(p.city || "").trim();
+    const codMunicipio = String(p.municipality || "").trim();
+    const direc = String(p.address || "").trim().toUpperCase();
+    const telef1 = cleanDigits(p.phone || telefonoTitular);
+
     return {
-      nroAse: idx + 1,
-      codParent: String(p.codParent || (idx === 0 ? "0001" : "0003")),
-      tipoId: String(p.documentType || p.tipoId || "V").trim().toUpperCase(),
-      numId: docNum,
-      nombres: fName.toUpperCase(),
-      apellidos: lName.toUpperCase(),
+      nroase: idx + 1,
+      codparent: String(p.codParent || (idx === 0 ? "0001" : "0003")),
+      tipoid: pTipoId,
+      numid: esMenorSinCedula ? (docNum || numId) : docNum,
+      dvid: esMenorSinCedula ? "" : "0",
+      nomter: fNameUp,
+      apeter: lNameUp,
+      nomase: fNameUp,
+      apease: lNameUp,
       sexo,
-      fecNac,
-      edoCivil,
-      telefono: cleanDigits(p.phone || telefonoTitular),
-      direccion: {
-        codPais: String(p.country || "001"),
-        codEstado: String(p.state || "").trim(),
-        codCiudad: String(p.city || "").trim(),
-        codMunicipio: String(p.municipality || "").trim(),
-        direc: String(p.address || "").trim().toUpperCase(),
-      },
+      fchnac: fecNac,
+      fecnac: fecNac,
+      edocivil: edoCivil,
+      indasegtitular: idx === 0 ? "S" : "N",
+      indnacional: "S",
+      codpais: codPais,
+      codestado: codEstado,
+      codciudad: codCiudad,
+      codmunicipio: codMunicipio,
+      direc,
+      telef1,
+      telef2: null,
+      email: idx === 0 ? email : String(p.email || email).trim().toLowerCase(),
     };
   });
 
   // Plan, prima y coberturas se toman de la cotización guardada en WEBPORTAL (fuente de verdad)
-  const plan = quoteData.hcmPlan || quoteData.funPlan || {};
+  const plan = quoteData.funPlan || quoteData.hcmPlan || {};
+  const codCotiNum = Number(quoteData.codCoti || body.codCoti);
+  const codPlan = String(plan.codPlan || "");
+  const revPlan = String(plan.revplan || plan.revPlan || "01");
+  const codInter = String(quoteData.codInter || "000001");
+  const codOfiEmi = String(quoteData.codOfiEmi || "100101");
+  const codUsuCrea = String(body.codUsuCrea || quoteData.codUsuCrea || "PORTALASEG").toUpperCase();
+  const indTipoPlan = String(
+    body.indTipoPlan ||
+      plan.indTipoPlan ||
+      (aseguradosNormalizados.length > 1 ? "G" : "I"),
+  )
+    .trim()
+    .toUpperCase();
+
+  const titularAseg = aseguradosNormalizados[0];
+  const titularCore = {
+    tipoper: "N",
+    tipoid: tipoId,
+    numid: numId,
+    dvid: "0",
+    nomter: nombres.toUpperCase(),
+    apeter: apellidos.toUpperCase(),
+    sexo: titularAseg.sexo,
+    fecnac: titularAseg.fecnac,
+    edocivil: titularAseg.edocivil,
+    indnacional: "S",
+    codpais: titularAseg.codpais,
+    codestado: titularAseg.codestado,
+    codciudad: titularAseg.codciudad,
+    codmunicipio: titularAseg.codmunicipio,
+    direc: titularAseg.direc,
+    telef1: titularAseg.telef1,
+    telef2: titularAseg.telef2,
+    email,
+  };
+
+  const rawTomador = body.tomador;
+  const tomadorNumId = cleanDigits(rawTomador?.documentNumber || rawTomador?.numId);
+  const tomadorCore = tomadorNumId
+    ? {
+        tipoper: "N",
+        tipoid: String(rawTomador.documentType || rawTomador.tipoId || tipoId)
+          .trim()
+          .toUpperCase(),
+        numid: tomadorNumId,
+        dvid: String(rawTomador.dvid || "0").trim(),
+        nomter: String(rawTomador.firstName || rawTomador.nombres || nombres).trim().toUpperCase(),
+        apeter: String(rawTomador.lastName || rawTomador.apellidos || apellidos).trim().toUpperCase(),
+        sexo: normalizeSexo(rawTomador.sex || rawTomador.sexo || titularCore.sexo),
+        fecnac: normalizeDateYmd(rawTomador.birthDate || rawTomador.fecNac || titularCore.fecnac),
+        edocivil: normalizeEdoCivil(rawTomador.civilStatus || rawTomador.edoCivil || titularCore.edocivil),
+        indnacional: "S",
+        codpais: String(rawTomador.country || titularCore.codpais),
+        codestado: String(rawTomador.state || titularCore.codestado).trim(),
+        codciudad: String(rawTomador.city || titularCore.codciudad).trim(),
+        codmunicipio: String(rawTomador.municipality || titularCore.codmunicipio).trim(),
+        direc: String(rawTomador.address || titularCore.direc).trim().toUpperCase(),
+        telef1: cleanDigits(rawTomador.phone || titularCore.telef1),
+        telef2: null,
+        email: String(rawTomador.email || email).trim().toLowerCase(),
+      }
+    : { ...titularCore };
+
+  const coberturasCore = (Array.isArray(quoteData.coberturas) ? quoteData.coberturas : []).map(
+    (c) => ({
+      codplan: String(c.codPlan || c.codplan || codPlan),
+      revplan: String(c.revPlan || c.revplan || revPlan),
+      codramo: c.codRamo || c.codramo || null,
+      codcobert: String(c.codCobert || c.codcobert || ""),
+      indsel: String(c.indSel || c.indsel || "S").trim().toUpperCase(),
+      sumaaseg: Number(c.sumaAsegCob ?? c.sumaAseg ?? c.sumaaseg ?? 0),
+      tasa: Number(c.tasa ?? 0),
+      prima: Number(c.primaCob ?? c.prima ?? 0),
+      deducible: Number(c.deducible ?? 0),
+    }),
+  );
+
   const payloadCore = {
     version: "1.0",
     origen: "PORTAL_WEB",
-    codCotiWeb: Number(quoteData.codCoti || body.codCoti),
-    codCotiRef: quoteData.codCotiRef || `${product.codProd}-${quoteData.codCoti || body.codCoti}`,
-    codProd: String(product.codProd || quoteData.codProd),
-    codPlan: String(plan.codPlan || ""),
-    revPlan: String(plan.revplan || plan.revPlan || "01"),
+    codCotiWeb: codCotiNum,
+    codCotiRef: quoteData.codCotiRef || `${codProd}-${codCotiNum}`,
+    codProd,
+    codPlan,
+    revPlan,
     nombrePlan: String(plan.nombrePlan || ""),
-    codInter: String(quoteData.codInter || "000001"),
-    codOfiEmi: String(quoteData.codOfiEmi || "100101"),
+    codInter,
+    codOfiEmi,
     prima: Number(quoteData.prima ?? plan.prima ?? 0),
     sumaAseg: Number(quoteData.sumaAseg ?? plan.sumaAseg ?? 0),
-    tomador: {
-      tipoId,
-      numId,
-      nombres: nombres.toUpperCase(),
-      apellidos: apellidos.toUpperCase(),
-      sexo: normalizeSexo(titularRaw.sex || titularRaw.sexo),
-      fecNac: normalizeDateYmd(titularRaw.birthDate || titularRaw.fecNac),
-      edoCivil: normalizeEdoCivil(titularRaw.civilStatus || titularRaw.edoCivil),
-      telefono: telefonoTitular,
-      email,
-      direccion: aseguradosNormalizados[0].direccion,
+    cotizacion: {
+      codcoti: codCotiNum,
+      codprod: codProd,
+      codinter: codInter,
+      codofiemi: codOfiEmi,
+      codusucrea: codUsuCrea,
+      codmoneda: "DL",
+      codplan: codPlan,
+      revplan: revPlan,
+      indtipoplan: indTipoPlan,
     },
+    titular: titularCore,
+    tomador: tomadorCore,
     asegurados: aseguradosNormalizados,
-    coberturas: Array.isArray(quoteData.coberturas) ? quoteData.coberturas : [],
+    coberturas: coberturasCore,
   };
 
   return {

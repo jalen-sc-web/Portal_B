@@ -82,7 +82,7 @@ export const emitir = async (body = {}) => {
   const product = resolveProduct(body.codProd);
 
   // 1. Idempotencia: si ya existe emisión activa/pendiente/pagada para este codCoti, la retornamos
-  const existing = await EmisionDB.findActiveByCodCoti(codCoti);
+  const existing = await EmisionDB.findActiveByCodCoti(codCoti, product.codProd);
   if (existing?.error) {
     throw opError(existing.error, 500);
   }

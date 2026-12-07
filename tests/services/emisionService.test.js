@@ -208,4 +208,120 @@ describe("EmisionService", () => {
     expect(missingRes.existe).toBe(false);
     expect(missingRes.instruccion).toBe("SOPORTE");
   });
+
+  test("emitir producto funerario (1010) con titular y menor sin cédula debe construir payload para EMITIR_FUN", async () => {
+    EmisionDB.findActiveByCodCoti.mockResolvedValue({ data: null });
+    portalService.getFuneralQuoteDetails.mockResolvedValue({
+      found: true,
+      data: {
+        codCoti: 77,
+        codCotiRef: "1010-77",
+        codProd: "1010",
+        codInter: "000001",
+        codOfiEmi: "100101",
+        codUsuCrea: "PORTALASEG",
+        prima: 65,
+        sumaAseg: 2000,
+        funPlan: {
+          codPlan: "080",
+          revplan: "001",
+          nombrePlan: "Funerario Familiar",
+        },
+        coberturas: [
+          {
+            codCobert: "GFUN",
+            descCobert: "GASTOS FUNERARIOS",
+            sumaAsegCob: 2000,
+            deducible: 0,
+            primaCob: 65,
+          },
+        ],
+      },
+    });
+    EmisionDB.create.mockResolvedValue({ success: true, codEmi: 120 });
+    coreEmissionAdapter.emitirEnCore.mockResolvedValue({
+      modoEmision: "ORACLE",
+      idecotCore: 77,
+      idepol: 5001,
+      numpol: 3001,
+      numFinanc: null,
+      ideop: null,
+      codProd: "1010",
+      codOfiEmi: "100101",
+      stspol: "VAL",
+      numRecibo: "1010-100101-3001",
+      montoRecibo: 65,
+      moneda: "USD",
+    });
+    EmisionDB.updateCoreResult.mockResolvedValue({ success: true });
+
+    const funeralBody = {
+      codCoti: 77,
+      codProd: "1010",
+      holder: { email: "maria@example.com", phone: "04121234567" },
+      asegurados: [
+        ...validBody.asegurados,
+        {
+          codParent: "0005",
+          documentType: "M",
+          documentNumber: "",
+          firstName: "Lucas",
+          lastName: "Perez",
+          sex: "Masculino",
+          birthDate: "2018-04-12",
+          civilStatus: "Soltero(a)",
+          phone: "04121234567",
+          state: "01",
+          city: "01",
+          municipality: "01",
+          address: "Av Principal",
+        },
+      ],
+    };
+
+    const res = await emisionService.emitir(funeralBody);
+
+    expect(EmisionDB.findActiveByCodCoti).toHaveBeenCalledWith(77, "1010");
+    expect(portalService.getFuneralQuoteDetails).toHaveBeenCalledWith({ codCoti: 77 });
+    expect(coreEmissionAdapter.emitirEnCore).toHaveBeenCalledWith(
+      expect.objectContaining({
+        codEmi: 120,
+        codProd: "1010",
+        payloadCore: expect.objectContaining({
+          cotizacion: expect.objectContaining({
+            codcoti: 77,
+            codprod: "1010",
+            codmoneda: "DL",
+            codplan: "080",
+            revplan: "001",
+            indtipoplan: "G",
+          }),
+          titular: expect.objectContaining({
+            tipoid: "V",
+            numid: "19876543",
+          }),
+          asegurados: expect.arrayContaining([
+            expect.objectContaining({ nroase: 1, tipoid: "V", indasegtitular: "S" }),
+            expect.objectContaining({ nroase: 2, tipoid: "M", numid: "19876543", indasegtitular: "N" }),
+          ]),
+          coberturas: [
+            expect.objectContaining({
+              codcobert: "GFUN",
+              indsel: "S",
+              sumaaseg: 2000,
+              prima: 65,
+            }),
+          ],
+        }),
+      }),
+    );
+    expect(res).toMatchObject({
+      codEmi: 120,
+      codCoti: 77,
+      codProd: "1010",
+      estatus: "PEP",
+      numRecibo: "1010-100101-3001",
+      modoEmision: "ORACLE",
+    });
+  });
 });

@@ -34,66 +34,75 @@ export const isPlaceholderProcedure = (procName) =>
   !procName || String(procName).toUpperCase().includes("PLACEHOLDER");
 
 /**
- * Construye el bloque PL/SQL anónimo para ejecutar el procedure del core.
- * Ajustar los nombres de parámetros cuando se integre el package real.
+ * Construye el bloque PL/SQL anónimo para ejecutar el procedure del core
+ * (WEBPORTAL.PR_PORTAL.EMITIR / WEBPORTAL.PR_PORTAL.EMITIR_FUN).
  */
 export const buildPlsqlCall = (procedureName) => `
   BEGIN
     ${procedureName}(
-      p_json_emision => :p_json_emision,
-      p_idecot       => :p_idecot,
-      p_idepol       => :p_idepol,
-      p_numfinanc    => :p_numfinanc,
-      p_codprod      => :p_codprod,
-      p_codofiemi    => :p_codofiemi,
-      p_numpol       => :p_numpol,
-      p_ideop        => :p_ideop,
-      p_stspol       => :p_stspol,
-      p_numrecibo    => :p_numrecibo,
-      p_mtorecibo    => :p_mtorecibo,
-      p_codmoneda    => :p_codmoneda
+      p_json     => :p_json,
+      nidepol    => :nidepol,
+      nnumfinanc => :nnumfinanc
     );
   END;
 `;
 
 /**
- * Construye los binds de entrada (CLOB JSON) y salida (OUT) esperados por el core.
+ * Construye los binds de entrada (CLOB JSON) y salida (IN OUT) esperados por PR_PORTAL.
  */
 export const buildBinds = (payloadJson) => ({
-  p_json_emision: {
+  p_json: {
     val: typeof payloadJson === "string" ? payloadJson : JSON.stringify(payloadJson),
     type: oracledb.CLOB,
     dir: oracledb.BIND_IN,
   },
-  p_idecot: { type: oracledb.NUMBER, dir: oracledb.BIND_OUT },
-  p_idepol: { type: oracledb.NUMBER, dir: oracledb.BIND_OUT },
-  p_numfinanc: { type: oracledb.NUMBER, dir: oracledb.BIND_OUT },
-  p_codprod: { type: oracledb.STRING, dir: oracledb.BIND_OUT, maxSize: 20 },
-  p_codofiemi: { type: oracledb.STRING, dir: oracledb.BIND_OUT, maxSize: 20 },
-  p_numpol: { type: oracledb.NUMBER, dir: oracledb.BIND_OUT },
-  p_ideop: { type: oracledb.NUMBER, dir: oracledb.BIND_OUT },
-  p_stspol: { type: oracledb.STRING, dir: oracledb.BIND_OUT, maxSize: 20 },
-  p_numrecibo: { type: oracledb.STRING, dir: oracledb.BIND_OUT, maxSize: 50 },
-  p_mtorecibo: { type: oracledb.NUMBER, dir: oracledb.BIND_OUT },
-  p_codmoneda: { type: oracledb.STRING, dir: oracledb.BIND_OUT, maxSize: 10 },
+  nidepol: { val: null, type: oracledb.NUMBER, dir: oracledb.BIND_INOUT },
+  nnumfinanc: { val: null, type: oracledb.NUMBER, dir: oracledb.BIND_INOUT },
 });
 
 /**
- * Normaliza los binds de salida del core hacia la estructura interna de EMISION_WEB.
+ * Normaliza los binds de salida del core y datos enriquecidos de CONSSEG.POLIZA
+ * hacia la estructura interna de EMISION_WEB.
  */
-export const mapOutBinds = (outBinds = {}) => ({
-  idecotCore: outBinds.p_idecot ?? null,
-  idepol: outBinds.p_idepol ?? null,
-  numFinanc: outBinds.p_numfinanc ?? null,
-  codProd: outBinds.p_codprod ?? null,
-  codOfiEmi: outBinds.p_codofiemi ?? null,
-  numpol: outBinds.p_numpol ?? null,
-  ideop: outBinds.p_ideop ?? null,
-  stspol: outBinds.p_stspol ?? "ACT",
-  numRecibo: outBinds.p_numrecibo ?? null,
-  montoRecibo: outBinds.p_mtorecibo ?? null,
-  moneda: outBinds.p_codmoneda || "USD",
-});
+export const mapOutBinds = (outBinds = {}, polizaRow = null, payloadCore = {}) => {
+  const idepol = outBinds.nidepol ?? polizaRow?.IDEPOL ?? null;
+  const numpol = polizaRow?.NUMPOL ?? null;
+  const codProd =
+    polizaRow?.CODPROD ??
+    payloadCore?.codProd ??
+    payloadCore?.cotizacion?.codprod ??
+    null;
+  const codOfiEmi =
+    polizaRow?.CODOFIEMI ??
+    payloadCore?.codOfiEmi ??
+    payloadCore?.cotizacion?.codofiemi ??
+    "100101";
+  const codMoneda = polizaRow?.CODMONEDA;
+  const numRecibo =
+    numpol != null
+      ? `${codProd || "POL"}-${codOfiEmi}-${numpol}`
+      : idepol != null
+        ? `POL-${idepol}`
+        : null;
+
+  return {
+    idecotCore:
+      polizaRow?.IDECOT ??
+      payloadCore?.codCotiWeb ??
+      payloadCore?.cotizacion?.codcoti ??
+      null,
+    idepol,
+    numFinanc: outBinds.nnumfinanc ?? null,
+    codProd,
+    codOfiEmi,
+    numpol,
+    ideop: null,
+    stspol: polizaRow?.STSPOL ?? "VAL",
+    numRecibo,
+    montoRecibo: Number(payloadCore?.prima ?? 0),
+    moneda: !codMoneda || codMoneda === "DL" ? "USD" : codMoneda,
+  };
+};
 
 export default {
   DEFAULT_PLACEHOLDER_PROCEDURE,
