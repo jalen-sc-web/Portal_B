@@ -147,9 +147,42 @@ const getQuote = async (req, res, next) => {
     }
 };
 
+const emitPolicy = async (req, res, next) => {
+    try {
+        const payload = req.body;
+        const codCoti = payload?.cotizacion?.codcoti ?? payload?.codCoti;
+
+        if (!payload || !codCoti || isNaN(Number(codCoti))) {
+            return res.status(400).json({
+                status: false,
+                message: "Debe proporcionar un payload de emisión válido con el código de cotización (codcoti)."
+            });
+        }
+
+        const result = await portalService.emitPolicyDetails(payload);
+
+        if (!result.success) {
+            return res.status(400).json({
+                status: false,
+                data: result.data || null,
+                message: result.message || "No se pudo completar la emisión de la póliza."
+            });
+        }
+
+        return res.status(201).json({
+            status: true,
+            data: result.data,
+            message: result.message || "Póliza emitida exitosamente."
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
 export default {
     getOwner,
     getFullRate,
     saveQuote,
-    getQuote
+    getQuote,
+    emitPolicy
 };

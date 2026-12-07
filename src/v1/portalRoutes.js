@@ -10,6 +10,7 @@ router
     .post("/full-rate", portalController.getFullRate)
     .post("/save-quote", portalController.saveQuote)
     .get("/get-quote/:codCoti", portalController.getQuote)
+    .post("/emit-policy", portalController.emitPolicy)
     .get("/cotizaciones/asegurado", verifyToken, quoteController.getInsuredQuotes)
     .get(
       "/cotizaciones/intermediario",

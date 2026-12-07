@@ -453,7 +453,12 @@ export const getFullRateDetails = async ({
   if (rowsCompleta.length === 0 && rowsIndividual.length === 0) {
     return {
       found: false,
-      data: { planes: [], coberturas: [], tarifasIndividuales: [] },
+      data: {
+        planes: [],
+        coberturas: [],
+        coberturasPorParentesco: [],
+        tarifasIndividuales: [],
+      },
       message:
         "No se encontraron tarifas disponibles para los familiares proporcionados.",
     };
@@ -493,24 +498,61 @@ export const getFullRateDetails = async ({
   const planes = Array.from(planesMap.values());
 
   // ==========================================
-  // 2. El desglose detallado por cobertura
+  // 2. Coberturas SUMADAS (compatible con frontend actual)
   // ==========================================
-  const coberturas = rowsCompleta.map((row) => ({
+  const coberturasMap = new Map();
+
+  rowsCompleta.forEach((row) => {
+    const cobKey = `${row.CODPLAN}-${row.REVPLAN}-${row.CODCOBERT}`;
+    const primaRow = Number(row.PRIMA || 0);
+    const sumaRow = Number(row.SUMAASEG || 0);
+    const dedRow = Number(row.DEDUCIBLE || row.VALDED || 0);
+
+    if (!coberturasMap.has(cobKey)) {
+      coberturasMap.set(cobKey, {
+        codPlan: row.CODPLAN,
+        revPlan: row.REVPLAN,
+        codCobert: row.CODCOBERT,
+        descCobert: row.DESCCOBERT,
+        prima: primaRow,
+        sumaAseg: sumaRow,
+        deducible: dedRow,
+      });
+    } else {
+      const cobItem = coberturasMap.get(cobKey);
+      cobItem.prima += primaRow;
+      if (sumaRow > cobItem.sumaAseg) {
+        cobItem.sumaAseg = sumaRow;
+      }
+      if (dedRow > cobItem.deducible) {
+        cobItem.deducible = dedRow;
+      }
+    }
+  });
+
+  const coberturas = Array.from(coberturasMap.values());
+
+  // ==========================================
+  // 3. Lista aparte: Coberturas SEPARADAS por integrante/parentesco
+  // ==========================================
+  const coberturasPorParentesco = rowsCompleta.map((row) => ({
     codPlan: row.CODPLAN,
     revPlan: row.REVPLAN,
     codCobert: row.CODCOBERT,
+    nroAse: Number(row.IDFAMILIAR),
+    codParent: row.CODPARENT,
     descCobert: row.DESCCOBERT,
-    prima: row.PRIMA,
-    sumaAseg: row.SUMAASEG,
-    deducible: row.DEDUCIBLE || row.VALDED || 0,
+    prima: Number(row.PRIMA || 0),
+    sumaAseg: Number(row.SUMAASEG || 0),
+    deducible: Number(row.DEDUCIBLE || row.VALDED || 0),
   }));
 
   // ==========================================
-  // 3. Procesar las tarifas individuales
+  // 4. Procesar las tarifas individuales
   // ==========================================
   const tarifasIndividuales = rowsIndividual.map((row) => ({
     codParent: row.CODPARENT,
-    edadFamiliar: row.EDADFAMILIAR, // Mantenemos el campo devuelto por el motor de BD si aplica
+    edadFamiliar: row.EDADFAMILIAR,
     codPlan: row.CODPLAN || null,
     revPlan: row.REVPLAN || null,
     descPlan: row.DESCPLAN,
@@ -523,6 +565,7 @@ export const getFullRateDetails = async ({
     data: {
       planes,
       coberturas,
+      coberturasPorParentesco,
       tarifasIndividuales,
     },
     message: "Tarifas agrupadas y obtenidas exitosamente.",
@@ -541,6 +584,7 @@ export const saveQuoteDetails = async ({
   hcmPlan,
   asegurados,
   coberturas,
+  coberturasPorParentesco,
   codUsuCrea,
 }) => {
   // 1. Validaciones de integridad básicas en la capa de servicio
@@ -567,6 +611,11 @@ export const saveQuoteDetails = async ({
     error.isOperational = true;
     throw error;
   }
+
+  const fuenteCoberturas =
+    Array.isArray(coberturasPorParentesco) && coberturasPorParentesco.length > 0
+      ? coberturasPorParentesco
+      : coberturas;
 
   // 2. Empaquetamos el objeto estructurado para enviarlo al modelo de Oracle (Portal.saveQuote)
   const quotePayload = {
@@ -603,23 +652,44 @@ export const saveQuoteDetails = async ({
       };
     }),
 
-    // Desglose de coberturas del plan con sumaaseg_cob y prima_cob
-    coberturas: (coberturas || []).map((cob) => ({
-      codCobert: String(cob.codCobert),
-      descCobert: String(cob.descCobert),
-      sumaAsegCob:
-        cob.sumaAsegCob !== undefined && cob.sumaAsegCob !== null
-          ? Number(cob.sumaAsegCob)
-          : null,
-      deducible:
-        cob.deducible !== undefined && cob.deducible !== null
-          ? Number(cob.deducible)
-          : null,
-      primaCob:
-        cob.primaCob !== undefined && cob.primaCob !== null
-          ? Number(cob.primaCob)
-          : null,
-    })),
+    // Desglose de coberturas separado por parentesco y número de asegurado
+    coberturas: (fuenteCoberturas || []).map((cob) => {
+      const nroAseRaw = cob.nroAse ?? cob.nroase;
+      const nroAseVal =
+        nroAseRaw !== undefined && nroAseRaw !== null && nroAseRaw !== ""
+          ? Number(nroAseRaw)
+          : null;
+
+      return {
+        codPlan: cob.codPlan ?? null,
+        revPlan: cob.revPlan ?? null,
+        codCobert: String(cob.codCobert ?? cob.cod),
+        codParent:
+          cob.codParent !== undefined && cob.codParent !== null
+            ? String(cob.codParent)
+            : cob.codparent !== undefined && cob.codparent !== null
+              ? String(cob.codparent)
+              : null,
+        nroAse: Number.isNaN(nroAseVal) ? null : nroAseVal,
+        descCobert: String(cob.descCobert ?? cob.desc ?? ""),
+        sumaAsegCob:
+          cob.sumaAsegCob !== undefined && cob.sumaAsegCob !== null
+            ? Number(cob.sumaAsegCob)
+            : cob.sumaAseg !== undefined && cob.sumaAseg !== null
+              ? Number(cob.sumaAseg)
+              : null,
+        deducible:
+          cob.deducible !== undefined && cob.deducible !== null
+            ? Number(cob.deducible)
+            : null,
+        primaCob:
+          cob.primaCob !== undefined && cob.primaCob !== null
+            ? Number(cob.primaCob)
+            : cob.prima !== undefined && cob.prima !== null
+              ? Number(cob.prima)
+              : null,
+      };
+    }),
   };
 
   // 3. Ejecución en la capa de base de datos (Modelo / Driver Oracle)
@@ -688,9 +758,96 @@ export const getQuoteDetails = async ({ codCoti }) => {
   };
 };
 
+export const emitPolicyDetails = async (payload) => {
+  const codCoti = payload?.cotizacion?.codcoti ?? payload?.codCoti;
+  const asegurados = payload?.asegurados;
+  const coberturas = payload?.coberturas;
+
+  if (!payload || !codCoti || isNaN(Number(codCoti))) {
+    const error = new Error(
+      "El código de cotización (codcoti) es requerido y debe ser numérico para emitir.",
+    );
+    error.statusCode = 400;
+    error.isOperational = true;
+    throw error;
+  }
+
+  if (!Array.isArray(asegurados) || asegurados.length === 0) {
+    const error = new Error(
+      "Debe incluir al menos un asegurado en la solicitud de emisión.",
+    );
+    error.statusCode = 400;
+    error.isOperational = true;
+    throw error;
+  }
+
+  if (!Array.isArray(coberturas) || coberturas.length === 0) {
+    const error = new Error(
+      "Debe incluir las coberturas asociadas a los asegurados para emitir.",
+    );
+    error.statusCode = 400;
+    error.isOperational = true;
+    throw error;
+  }
+
+  const normalizedPayload = {
+    ...payload,
+    cotizacion: {
+      ...(payload.cotizacion || {}),
+      codcoti: Number(codCoti),
+      codusucrea: String(
+        payload?.cotizacion?.codusucrea || "PORTALASEG",
+      ).toUpperCase(),
+    },
+    asegurados: asegurados.map((ase, idx) => ({
+      ...ase,
+      nroase: Number(ase.nroase ?? idx + 1),
+    })),
+    coberturas: coberturas.map((cob) => ({
+      ...cob,
+      nroase: Number(cob.nroase ?? 1),
+      indsel: cob.indsel || "S",
+      sumaaseg: Number(cob.sumaaseg ?? 0),
+      tasa: Number(cob.tasa ?? 0),
+      prima: Number(cob.prima ?? 0),
+    })),
+  };
+
+  const result = await Portal.emitPolicy(normalizedPayload);
+
+  if (result.permissionError) {
+    const error = new Error(result.permissionError);
+    error.statusCode = 403;
+    error.isOperational = true;
+    throw error;
+  }
+
+  if (result.error) {
+    const error = new Error(
+      result.error,
+      result.rawError ? { cause: result.rawError } : undefined,
+    );
+    error.statusCode = 500;
+    error.isOperational = true;
+    throw error;
+  }
+
+  return {
+    success: true,
+    data: {
+      codCoti: Number(codCoti),
+      idepol: result.data?.idepol ?? null,
+      numfinanc: result.data?.numfinanc ?? null,
+      numpol: result.data?.numpol ?? null,
+    },
+    message: result.message || "Póliza emitida exitosamente.",
+  };
+};
+
 export default {
   getOwnerDetails,
   getFullRateDetails,
   saveQuoteDetails,
   getQuoteDetails,
+  emitPolicyDetails
 };
