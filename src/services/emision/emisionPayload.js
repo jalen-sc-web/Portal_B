@@ -198,7 +198,7 @@ export const buildEmissionPayload = (body = {}, quoteData = {}, product = {}) =>
     (c) => ({
       codplan: String(c.codPlan || c.codplan || codPlan),
       revplan: String(c.revPlan || c.revplan || revPlan),
-      codramo: c.codRamo || c.codramo || null,
+      codramo: c.codRamo || c.codramo || codProd,
       codcobert: String(c.codCobert || c.codcobert || ""),
       indsel: String(c.indSel || c.indsel || "S").trim().toUpperCase(),
       sumaaseg: Number(c.sumaAsegCob ?? c.sumaAseg ?? c.sumaaseg ?? 0),
