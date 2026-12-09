@@ -122,6 +122,12 @@ describe("CoreEmissionAdapter", () => {
           },
         })
         .mockResolvedValueOnce({
+          outBinds: {
+            p_ideop: 267484566,
+            p_stspol: "ACT",
+          },
+        })
+        .mockResolvedValueOnce({
           rows: [
             {
               IDEPOL: 7788,
@@ -169,7 +175,7 @@ describe("CoreEmissionAdapter", () => {
     expect(res.numRecibo).toBe("1010-100101-1733");
     expect(res.montoRecibo).toBe(75.25);
     expect(res.moneda).toBe("USD");
-    expect(mockConn.execute).toHaveBeenCalledTimes(3);
+    expect(mockConn.execute).toHaveBeenCalledTimes(4);
     expect(mockConn.close).toHaveBeenCalledTimes(1);
   });
 
@@ -181,6 +187,7 @@ describe("CoreEmissionAdapter", () => {
       execute: vi
         .fn()
         .mockResolvedValueOnce({ outBinds: { nidepol: 7789, nnumfinanc: null } })
+        .mockResolvedValueOnce({ outBinds: { p_ideop: null, p_stspol: "VAL" } })
         .mockResolvedValueOnce({
           rows: [
             {

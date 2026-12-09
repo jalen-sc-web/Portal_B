@@ -99,6 +99,30 @@ export const emitirEnCore = async ({ codEmi, codProd, payloadCore }) => {
     let reciboRow = null;
     const idepolGenerado = result?.outBinds?.nidepol;
     if (idepolGenerado != null) {
+      if (requiresActiveOnEmit(codProd)) {
+        const activationDelayMs =
+          process.env.NODE_ENV === "test"
+            ? 0
+            : Number(process.env.EMISION_ACTIVATION_DELAY_MS ?? 1100);
+        await sleep(activationDelayMs);
+
+        await connection.execute(
+          `BEGIN
+             WEBPORTAL.PR_PORTAL.ACTIVAR_POLIZA(
+               p_idepol => :p_idepol,
+               p_ideop  => :p_ideop,
+               p_stspol => :p_stspol
+             );
+           END;`,
+          {
+            p_idepol: { val: Number(idepolGenerado), type: oracledb.NUMBER, dir: oracledb.BIND_IN },
+            p_ideop: { type: oracledb.NUMBER, dir: oracledb.BIND_OUT },
+            p_stspol: { type: oracledb.STRING, dir: oracledb.BIND_OUT, maxSize: 20 },
+          },
+          { autoCommit: true },
+        );
+      }
+
       try {
         const polizaRes = await connection.execute(
           `SELECT IDEPOL, NUMPOL, CODPROD, CODOFIEMI, STSPOL, IDECOT, CODMONEDA
