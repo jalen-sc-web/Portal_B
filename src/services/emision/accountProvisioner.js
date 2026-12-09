@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import Auth from "../../db/Auth.js";
 import authService from "../authService.js";
 import emisionMailer from "./emisionMailer.js";
@@ -49,13 +50,15 @@ export const provisionForEmission = async (emisionRow) => {
     };
   }
 
+  const tempPassword = crypto.randomBytes(6).toString("base64url");
+
   try {
     await authService.createUserByAdmin({
       username: cleanCedula,
       nombre: emisionRow.NOMBRE || "Asegurado",
       role: "ASEGURADO",
       email: emisionRow.EMAIL,
-      tempPassword: cleanCedula,
+      tempPassword,
     });
   } catch (err) {
     // Protección anti-duplicación ante condiciones de carrera o restricción UNIQUE en BD
@@ -111,6 +114,7 @@ export const provisionForEmission = async (emisionRow) => {
     to: emisionRow.EMAIL,
     nombre: emisionRow.NOMBRE,
     username: cleanCedula,
+    tempPassword,
     codCotiRef,
     producto,
   });

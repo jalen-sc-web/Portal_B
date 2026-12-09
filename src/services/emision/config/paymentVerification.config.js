@@ -57,28 +57,25 @@ const parseCsvEnv = (val, fallback) => {
 };
 
 export const getPaymentVerificationConfig = () => ({
-  // Cambiar a `true` únicamente después de validar tabla/columna real en CONSSEG
-  isConfigured: process.env.PAGO_ORACLE_CONFIGURED === "true",
+  isConfigured: process.env.PAGO_ORACLE_CONFIGURED !== "false",
   statusColumn: process.env.PAGO_ORACLE_STATUS_COL || "STSREC",
   paidStatusValues: parseCsvEnv(
     process.env.PAGO_PAID_STATUS_VALUES,
-    ["PAG", "PAGADO", "COB", "COBRADO"],
+    ["COB", "COBRADO", "PAG", "PAGADO"],
   ),
   pendingStatusValues: parseCsvEnv(
     process.env.PAGO_PENDING_STATUS_VALUES,
     ["PEN", "PENDIENTE", "EMI", "ACT"],
   ),
-  /*
-   * TODO: Validar esquema/tabla/columnas reales en CONSSEG antes de activar.
-   * Ejemplo de plantilla placeholder:
-   *   SELECT r.STSREC AS ESTATUS_RECIBO, r.NUMREC AS NUMRECIBO
-   *     FROM CONSSEG.PLACEHOLDER_RECIBO r
-   *     JOIN CONSSEG.PLACEHOLDER_POLIZA p ON p.IDEPOL = r.IDEPOL
-   *    WHERE r.IDEPOL = :idepol
-   *      AND (:numrecibo IS NULL OR r.NUMREC = :numrecibo)
-   *    FETCH FIRST 1 ROWS ONLY
-   */
-  sqlTemplate: process.env.PAGO_ORACLE_SQL || null,
+  sqlTemplate:
+    process.env.PAGO_ORACLE_SQL ||
+    `SELECT r.STSREC AS ESTATUS_RECIBO, r.NUMREC AS NUMRECIBO
+       FROM CONSSEG.RECIBO r
+      WHERE r.IDEPOL = :idepol
+        AND (:numrecibo IS NULL OR r.NUMREC = :numrecibo)
+        AND (r.FECSTS IS NULL OR r.FECSTS >= SYSDATE - 15)
+      ORDER BY r.FECSTS DESC NULLS LAST
+      FETCH FIRST 1 ROWS ONLY`,
 });
 
 export default {

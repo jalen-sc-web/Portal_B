@@ -1,5 +1,6 @@
 import Auth from "../../db/Auth.js";
 import EmisionDB from "../../db/Emision.js";
+import PortalDB from "../../db/Portal.js";
 import coreEmissionAdapter from "./coreEmissionAdapter.js";
 import emisionCronService from "./emisionCronService.js";
 import { buildEmissionPayload, cleanDigits } from "./emisionPayload.js";
@@ -101,6 +102,10 @@ export const emitir = async (body = {}) => {
     codProd: product.codProd,
     payloadCore,
   });
+
+  if (coreRes.idepol != null) {
+    await PortalDB.updateQuoteIdepol(codCoti, coreRes.idepol);
+  }
 
   const referencia = payloadCore.codCotiRef;
   return {

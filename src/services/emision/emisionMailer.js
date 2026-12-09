@@ -80,6 +80,7 @@ export const sendWelcomeCredentialsEmail = async ({
   to,
   nombre,
   username,
+  tempPassword,
   codCotiRef,
   producto,
 }) => {
@@ -112,7 +113,7 @@ export const sendWelcomeCredentialsEmail = async ({
         <p>Confirmamos el pago de tu solicitud <strong>${codCotiRef || ""}</strong> (${safeProduct}). Hemos habilitado tu acceso al Portal del Asegurado:</p>
         <div class="box">
           <p style="margin: 0 0 8px 0;"><strong>Usuario:</strong> ${username}</p>
-          <p style="margin: 0;"><strong>Contraseña temporal:</strong> Tu mismo número de cédula (sin letras ni guiones).</p>
+          <p style="margin: 0;"><strong>Contraseña temporal:</strong> <code style="background: #e2ecf8; padding: 3px 8px; border-radius: 4px; font-family: monospace; font-size: 14px; font-weight: bold; user-select: all; -webkit-user-select: all;">${tempPassword || username}</code></p>
         </div>
         <p>Por tu seguridad, al iniciar sesión por primera vez el sistema te pedirá crear una contraseña nueva y segura.</p>
         <div style="text-align: center;">

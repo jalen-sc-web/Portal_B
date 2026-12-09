@@ -1038,6 +1038,41 @@ const getFuneralQuoteById = async ({ codCoti }) => {
   });
 };
 
+const updateQuoteIdepol = async (codCoti, idepol) => {
+  if (!codCoti || idepol == null) {
+    return { success: false };
+  }
+  let connection;
+  try {
+    connection = await getPortalConnection();
+    const sql = `
+      UPDATE ${portalTable("COTIZACIONES")}
+      SET IDEPOL = :idepol,
+          FECHAMOD = SYSTIMESTAMP
+      WHERE CODCOTI = :codCoti
+    `;
+    const result = await connection.execute(
+      sql,
+      { idepol: Number(idepol), codCoti: Number(codCoti) },
+      { autoCommit: true },
+    );
+    return { success: result.rowsAffected === 1 };
+  } catch (err) {
+    logger.warn(
+      "No se pudo actualizar IDEPOL en WEBPORTAL.COTIZACIONES",
+      "PortalDB.updateQuoteIdepol",
+      { codCoti, idepol, error: err?.message },
+    );
+    return { success: false };
+  } finally {
+    if (connection) {
+      try {
+        await connection.close();
+      } catch {}
+    }
+  }
+};
+
 export default {
   getOwner,
   getRolesByCedula,
@@ -1047,6 +1082,6 @@ export default {
   getQuoteById,
   emitPolicy,
   saveFuneralQuote,
-  getQuoteById,
-  getFuneralQuoteById
+  getFuneralQuoteById,
+  updateQuoteIdepol
 };

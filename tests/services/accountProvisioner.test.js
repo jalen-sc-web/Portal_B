@@ -50,7 +50,7 @@ describe("AccountProvisioner", () => {
       nombre: "JUAN PEREZ",
       role: "ASEGURADO",
       email: "juan@example.com",
-      tempPassword: "12345678",
+      tempPassword: expect.any(String),
     });
     expect(emisionMailer.sendWelcomeCredentialsEmail).toHaveBeenCalledTimes(1);
     expect(res).toEqual({ indUsuario: "S", indCorreo: "S", msgError: null });

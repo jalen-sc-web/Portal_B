@@ -1,3 +1,5 @@
+import oracledb from "oracledb";
+import { getAcselConnection, getPortalConnection, portalTable } from "../../config/database.js";
 import EmisionDB from "../../db/Emision.js";
 import accountProvisioner from "./accountProvisioner.js";
 import paymentVerifier from "./paymentVerifier.js";
@@ -8,7 +10,7 @@ let isRunning = false;
 let intervalHandle = null;
 
 export const getCronSource = () =>
-  String(process.env.EMISION_CRON_SOURCE || "NONE").trim().toUpperCase();
+  String(process.env.EMISION_CRON_SOURCE || "COTIZACIONES").trim().toUpperCase();
 
 export const runCycle = async ({ skipPaymentCheck = false } = {}) => {
   if (isRunning) {
@@ -17,13 +19,15 @@ export const runCycle = async ({ skipPaymentCheck = false } = {}) => {
   }
 
   const cronSource = getCronSource();
-  if (cronSource !== "EMISION_WEB" && process.env.NODE_ENV !== "test") {
-    // TODO: Cuando se agregue la columna IDEPOL en WEBPORTAL.COTIZACIONES,
-    // implementar aquí el cruce directo contra COTIZACIONES + CONSSEG.
+  if (cronSource === "NONE" && process.env.NODE_ENV !== "test") {
     return {
       skipped: true,
-      reason: `Fuente del cronjob en '${cronSource}' (sin consulta a EMISION_WEB).`,
+      reason: `Fuente del cronjob en '${cronSource}'.`,
     };
+  }
+
+  if (cronSource === "COTIZACIONES" && process.env.NODE_ENV !== "test") {
+    return runCotizacionesCycle();
   }
 
   isRunning = true;
@@ -119,6 +123,131 @@ export const runCycle = async ({ skipPaymentCheck = false } = {}) => {
   }
 };
 
+const runCotizacionesCycle = async () => {
+  isRunning = true;
+  const batchSize = Number(process.env.EMISION_CRON_BATCH_SIZE || 20);
+  const summary = {
+    skipped: false,
+    paymentsChecked: 0,
+    paymentsConfirmed: 0,
+    usersProcessed: 0,
+    usersCreated: 0,
+    usersExisting: 0,
+    conflicts: 0,
+    errors: 0,
+  };
+
+  let portalConn;
+  let acselConn;
+  try {
+    portalConn = await getPortalConnection();
+    const cotizTable = portalTable("COTIZACIONES");
+
+    const result = await portalConn.execute(
+      `SELECT c.CODCOTI, c.CODPROD, c.IDEPOL, c.NOMBRE_ASEG AS NOMBRE, c.EMAIL
+         FROM ${cotizTable} c
+        WHERE c.STSCOT = 'VAL'
+          AND c.IDEPOL IS NOT NULL
+        FETCH FIRST :batchSize ROWS ONLY`,
+      { batchSize },
+      { outFormat: oracledb.OUT_FORMAT_OBJECT },
+    );
+
+    const rows = result.rows || [];
+    if (rows.length === 0) {
+      return summary;
+    }
+
+    acselConn = await getAcselConnection();
+
+    for (const row of rows) {
+      summary.paymentsChecked += 1;
+      try {
+        const recResult = await acselConn.execute(
+          `SELECT r.STSREC,
+                  cl.NUMID AS TITULAR_NUMID,
+                  t.EMAIL AS TITULAR_EMAIL,
+                  TRIM(NVL(t.NOMTER, '') || ' ' || NVL(t.APETER, '')) AS TITULAR_NOMBRE
+             FROM CONSSEG.RECIBO r
+             JOIN CONSSEG.POLIZA p ON p.IDEPOL = r.IDEPOL
+             JOIN CONSSEG.CLIENTE cl ON cl.CODCLI = p.CODCLI
+             LEFT JOIN CONSSEG.TERCERO t
+               ON t.TIPOID = cl.TIPOID
+              AND t.NUMID = cl.NUMID
+              AND t.DVID = cl.DVID
+            WHERE r.IDEPOL = :idepol
+              AND r.STSREC = 'COB'
+              AND (r.FECSTS IS NULL OR r.FECSTS >= SYSDATE - 15)
+            FETCH FIRST 1 ROWS ONLY`,
+          { idepol: row.IDEPOL },
+          { outFormat: oracledb.OUT_FORMAT_OBJECT },
+        );
+
+        const recRow = recResult.rows?.[0];
+        if (!recRow) {
+          continue;
+        }
+
+        const enrichedRow = {
+          ...row,
+          NUMID: recRow.TITULAR_NUMID || null,
+          EMAIL: row.EMAIL || recRow.TITULAR_EMAIL || null,
+          NOMBRE: row.NOMBRE || recRow.TITULAR_NOMBRE || "Asegurado",
+        };
+
+        summary.paymentsConfirmed += 1;
+        summary.usersProcessed += 1;
+
+        const provRes = await accountProvisioner.provisionForEmission(enrichedRow);
+        if (provRes.indUsuario === "S") summary.usersCreated += 1;
+        else if (provRes.indUsuario === "E") summary.usersExisting += 1;
+        else if (provRes.indUsuario === "C") summary.conflicts += 1;
+
+        logger.info("Resultado de aprovisionamiento de cotización en cronjob", "EmisionCronService", {
+          codCoti: enrichedRow.CODCOTI,
+          idepol: enrichedRow.IDEPOL,
+          numid: enrichedRow.NUMID ?? null,
+          email: enrichedRow.EMAIL ?? null,
+          indUsuario: provRes.indUsuario,
+          indCorreo: provRes.indCorreo,
+          msgError: provRes.msgError ?? null,
+        });
+
+        await portalConn.execute(
+          `UPDATE ${cotizTable} SET STSCOT = 'EMI' WHERE CODCOTI = :codCoti AND STSCOT = 'VAL'`,
+          { codCoti: row.CODCOTI },
+          { autoCommit: true },
+        );
+      } catch (err) {
+        summary.errors += 1;
+        logger.error("Error procesando cotización VAL pagada en cronjob", "EmisionCronService", {
+          codCoti: row.CODCOTI,
+          idepol: row.IDEPOL,
+          error: serializeError(err),
+        });
+      }
+    }
+
+    if (summary.paymentsConfirmed > 0 || summary.errors > 0) {
+      logger.info("Ciclo de cronjob de cotizaciones completado", "EmisionCronService", summary);
+    }
+
+    return summary;
+  } finally {
+    if (acselConn) {
+      try {
+        await acselConn.close();
+      } catch (_) {}
+    }
+    if (portalConn) {
+      try {
+        await portalConn.close();
+      } catch (_) {}
+    }
+    isRunning = false;
+  }
+};
+
 export const triggerProvisioningAsync = () => {
   setImmediate(() => {
     void runCycle({ skipPaymentCheck: true }).catch((err) => {
@@ -136,7 +265,7 @@ export const start = () => {
     return;
   }
 
-  const intervalMs = Math.max(5000, Number(process.env.EMISION_CRON_INTERVAL_MS || 30000));
+  const intervalMs = Math.max(5000, Number(process.env.EMISION_CRON_INTERVAL_MS || 15 * 60 * 1000));
   intervalHandle = setInterval(() => {
     void runCycle().catch((err) => {
       logger.error("Error en tick periódico de EmisionCronService", "EmisionCronService", {
