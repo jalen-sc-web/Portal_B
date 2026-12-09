@@ -61,10 +61,10 @@ export const buildBinds = (payloadJson) => ({
 });
 
 /**
- * Normaliza los binds de salida del core y datos enriquecidos de CONSSEG.POLIZA
+ * Normaliza los binds de salida del core y datos enriquecidos de CONSSEG.POLIZA / CONSSEG.RECIBO
  * hacia la estructura interna de EMISION_WEB.
  */
-export const mapOutBinds = (outBinds = {}, polizaRow = null, payloadCore = {}) => {
+export const mapOutBinds = (outBinds = {}, polizaRow = null, payloadCore = {}, reciboRow = null) => {
   const idepol = outBinds.nidepol ?? polizaRow?.IDEPOL ?? null;
   const numpol = polizaRow?.NUMPOL ?? null;
   const codProd =
@@ -79,11 +79,13 @@ export const mapOutBinds = (outBinds = {}, polizaRow = null, payloadCore = {}) =
     "100101";
   const codMoneda = polizaRow?.CODMONEDA;
   const numRecibo =
-    numpol != null
-      ? `${codProd || "POL"}-${codOfiEmi}-${numpol}`
-      : idepol != null
-        ? `POL-${idepol}`
-        : null;
+    reciboRow?.NUMREC != null
+      ? `${reciboRow.CODREC || codProd || "POL"}-${reciboRow.CODOFIEMI || codOfiEmi}-${reciboRow.NUMREC}`
+      : numpol != null
+        ? `${codProd || "POL"}-${codOfiEmi}-${numpol}`
+        : idepol != null
+          ? `POL-${idepol}`
+          : null;
 
   return {
     idecotCore:
@@ -92,14 +94,14 @@ export const mapOutBinds = (outBinds = {}, polizaRow = null, payloadCore = {}) =
       payloadCore?.cotizacion?.codcoti ??
       null,
     idepol,
-    numFinanc: outBinds.nnumfinanc ?? null,
+    numFinanc: outBinds.nnumfinanc ?? reciboRow?.NUMFINANC ?? null,
     codProd,
     codOfiEmi,
     numpol,
-    ideop: null,
+    ideop: reciboRow?.IDEOP ?? null,
     stspol: polizaRow?.STSPOL ?? "VAL",
     numRecibo,
-    montoRecibo: Number(payloadCore?.prima ?? 0),
+    montoRecibo: Number(reciboRow?.MTOMONEDA ?? payloadCore?.prima ?? 0),
     moneda: !codMoneda || codMoneda === "DL" ? "USD" : codMoneda,
   };
 };

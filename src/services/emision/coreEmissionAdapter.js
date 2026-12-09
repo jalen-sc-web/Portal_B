@@ -7,7 +7,7 @@ import {
   isPlaceholderProcedure,
   mapOutBinds,
 } from "./config/coreEmission.contract.js";
-import { resolveCoreProcedure } from "./productRegistry.js";
+import { requiresActiveOnEmit, resolveCoreProcedure } from "./productRegistry.js";
 
 const sleep = (ms) =>
   ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
@@ -96,6 +96,7 @@ export const emitirEnCore = async ({ codEmi, codProd, payloadCore }) => {
     const result = await connection.execute(plsql, binds, { autoCommit: true });
 
     let polizaRow = null;
+    let reciboRow = null;
     const idepolGenerado = result?.outBinds?.nidepol;
     if (idepolGenerado != null) {
       try {
@@ -114,9 +115,37 @@ export const emitirEnCore = async ({ codEmi, codProd, payloadCore }) => {
           { codEmi, idepol: idepolGenerado, error: serializeError(polizaErr) },
         );
       }
+
+      try {
+        const reciboRes = await connection.execute(
+          `SELECT IDEREC, CODREC, NUMREC, CODOFIEMI, MTOMONEDA, IDEOP, NUMFINANC, STSREC
+           FROM ${acselTable("RECIBO")}
+           WHERE IDEPOL = :idepol
+           ORDER BY IDEREC DESC
+           FETCH FIRST 1 ROWS ONLY`,
+          { idepol: Number(idepolGenerado) },
+          { outFormat: oracledb.OUT_FORMAT_OBJECT },
+        );
+        reciboRow = reciboRes?.rows?.[0] || null;
+      } catch (reciboErr) {
+        logger.warn(
+          "No se pudo consultar CONSSEG.RECIBO tras emitir; se usará el recibo base del payload.",
+          "CoreEmissionAdapter.emitir",
+          { codEmi, idepol: idepolGenerado, error: serializeError(reciboErr) },
+        );
+      }
     }
 
-    const mapped = mapOutBinds(result.outBinds, polizaRow, payloadCore);
+    const mapped = mapOutBinds(result.outBinds, polizaRow, payloadCore, reciboRow);
+
+    if (requiresActiveOnEmit(codProd) && mapped.stspol !== "ACT") {
+      const statusErr = new Error(
+        `La póliza ${mapped.idepol || codEmi} no quedó activa en el core (estatus: ${mapped.stspol || "DESCONOCIDO"}).`,
+      );
+      statusErr.statusCode = 502;
+      statusErr.isOperational = true;
+      throw statusErr;
+    }
 
     logger.info("Emisión procesada en CONSSEG (ORACLE)", "CoreEmissionAdapter.emitir", {
       codEmi,

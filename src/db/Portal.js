@@ -720,6 +720,7 @@ const getQuoteFromTables = async ({
   asegTable,
   cobTable,
   includeFunPlanAlias = false,
+  hasAsegCobColumns = true,
 }) => {
   if (!codCoti || isNaN(Number(codCoti))) {
     const error = new Error(
@@ -853,11 +854,18 @@ const getQuoteFromTables = async ({
       }
     }
 
-    const queryCob = `
+    const queryCob = hasAsegCobColumns
+      ? `
             SELECT CODCOBERT, CODPARENT, NROASE, DESCCOBERT, SUMAASEG_COB, DEDUCIBLE, PRIMA_COB
-            FROM WEBPORTAL.COTIZACION_HCM_COB
+            FROM ${cobTable}
             WHERE CODCOTI = :codCoti
             ORDER BY NROASE NULLS LAST, CODCOBERT
+        `
+      : `
+            SELECT CODCOBERT, NULL AS CODPARENT, NULL AS NROASE, DESCCOBERT, SUMAASEG_COB, DEDUCIBLE, PRIMA_COB
+            FROM ${cobTable}
+            WHERE CODCOTI = :codCoti
+            ORDER BY CODCOBERT
         `;
     const cobRes = await connection.execute(
       queryCob,
@@ -1026,6 +1034,7 @@ const getFuneralQuoteById = async ({ codCoti }) => {
     asegTable: portalTable("COTIZACION_FUN_ASEG"),
     cobTable: portalTable("COTIZACION_FUN_COB"),
     includeFunPlanAlias: true,
+    hasAsegCobColumns: false,
   });
 };
 

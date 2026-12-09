@@ -12,12 +12,14 @@ export const PRODUCTS = {
     label: "Salud HCM",
     getQuote: (codCoti) => portalService.getQuoteDetails({ codCoti }),
     procEnv: "EMISION_CORE_PROC_1007",
+    requireActiveOnEmit: false,
   },
   "1010": {
     codProd: "1010",
     label: "Servicios Funerarios",
     getQuote: (codCoti) => portalService.getFuneralQuoteDetails({ codCoti }),
     procEnv: "EMISION_CORE_PROC_1010",
+    requireActiveOnEmit: true,
   },
 };
 
@@ -44,8 +46,12 @@ export const resolveCoreProcedure = (codProd) => {
   return getDefaultCoreProcedure();
 };
 
+export const requiresActiveOnEmit = (codProd) =>
+  Boolean(resolveProduct(codProd).requireActiveOnEmit);
+
 export default {
   PRODUCTS,
   resolveProduct,
   resolveCoreProcedure,
+  requiresActiveOnEmit,
 };
