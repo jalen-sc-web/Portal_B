@@ -689,6 +689,8 @@ const buildValidatedQuotePayload = ({
       };
     }),
   };
+
+  return quotePayload;
 };
 
 const handleSaveQuoteResult = (result) => {
@@ -734,6 +736,7 @@ export const saveQuoteDetails = async ({
   coberturas,
   codUsuCrea,
 }) => {
+
   const quotePayload = buildValidatedQuotePayload({
     codProd,
     nombreAseg,
@@ -748,6 +751,7 @@ export const saveQuoteDetails = async ({
     coberturas,
     codUsuCrea,
   });
+
   const result = await Portal.saveQuote(quotePayload);
   return handleSaveQuoteResult(result);
 };
@@ -898,7 +902,7 @@ export const emitPolicyDetails = async (payload) => {
       codCoti: Number(codCoti),
       idepol: result.data?.idepol ?? null,
       numfinanc: result.data?.numfinanc ?? null,
-      numpol: result.data?.numpol ?? null,
+      numpolFull: result.data?.numpolFull ?? null,
     },
     message: result.message || "Póliza emitida exitosamente.",
   };

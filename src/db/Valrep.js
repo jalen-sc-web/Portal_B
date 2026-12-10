@@ -111,6 +111,49 @@ const getFuneralParent = async () => {
   return executeCatalogQuery(query, {});
 };
 
+const getQuestions = async () => {
+  const query = `
+    SELECT
+      coditem,
+      NULL AS subcoditem,
+      0 AS orden_tipo,
+      'CATEGORIA' AS tipo,
+      descripcion AS texto
+    FROM ${acselTable("CONFIG_DECL_SALUD")}
+
+    UNION ALL
+
+    SELECT
+      s.coditem,
+      s.subcoditem,
+      1 AS orden_tipo,
+      'PREGUNTA' AS tipo,
+      s.descripsubitem AS texto
+    FROM ${acselTable("SUBCONFIG_DECL_SALUD")} s
+
+    ORDER BY
+      1 ASC,
+      3 ASC,
+      2 ASC NULLS FIRST
+  `;
+  return executeCatalogQuery(query, {});
+};
+
+const getEnfermedades = async () => {
+  const query = `
+    SELECT
+      CODENFTIT,
+      CODENFSTIT,
+      TRIM(CODENFER) AS CODENFER,
+      TRIM(DESCENFER) AS DESCENFER,
+      STSENFER
+    FROM ${acselTable("ENFERMEDAD")}
+    WHERE STSENFER = 'ACT'
+    ORDER BY DESCENFER ASC, CODENFER ASC
+  `;
+  return executeCatalogQuery(query, {});
+};
+
 export default {
   getCountry,
   getState,
@@ -118,5 +161,7 @@ export default {
   getMunicipality,
   getLval,
   getParent,
-  getFuneralParent
+  getFuneralParent,
+  getQuestions,
+  getEnfermedades
 };

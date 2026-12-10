@@ -98,6 +98,32 @@ const getFuneralParent = async (req, res, next) => {
     }
 };
 
+const getQuestions = async (req, res, next) => {
+    try {
+        const data = await valrepService.getQuestions();
+        return res.status(200).json({
+            status: true,
+            data,
+            message: "Las preguntas de la Declaración de Salud obtenidos exitosamente."
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+const getEnfermedades = async (req, res, next) => {
+    try {
+        const data = await valrepService.getEnfermedades();
+        return res.status(200).json({
+            status: true,
+            data,
+            message: "Las Enfermedades obtenidas exitosamente."
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
 export default {
     getCountry,
     getState,
@@ -105,5 +131,7 @@ export default {
     getMunicipality,
     getLval,
     getParent,
-    getFuneralParent
+    getFuneralParent,
+    getQuestions,
+    getEnfermedades
 };

@@ -521,27 +521,19 @@ const saveQuoteInTables = async (
       message: "LA PRIMA TOTAL DE LA COTIZACIÓN ES INVÁLIDA O REQUERIDA.",
     };
   }
-
   if (!planData || !planData.codPlan) {
     return {
       status: false,
       message: "LOS DATOS DEL PLAN (CODPLAN) SON OBLIGATORIOS.",
     };
   }
-
   if (!Array.isArray(asegurados) || asegurados.length === 0) {
     return {
       status: false,
       message: "DEBE INCLUIR AL MENOS UN ASEGURADO EN LA COTIZACIÓN.",
     };
   }
-
-  const listaCoberturas =
-    Array.isArray(coberturasPorParentesco) && coberturasPorParentesco.length > 0
-      ? coberturasPorParentesco
-      : coberturas;
-
-  if (!Array.isArray(listaCoberturas) || listaCoberturas.length === 0) {
+  if (!Array.isArray(coberturas) || coberturas.length === 0) {
     return {
       status: false,
       message: "LA COTIZACIÓN DEBE CONTENER EL DESGLOSE DE COBERTURAS.",
@@ -556,67 +548,66 @@ const saveQuoteInTables = async (
     // 2. INSERTAR CABECERA EN WEBPORTAL.COTIZACIONES
     const insertCotizacionQuery = `
       INSERT INTO ${portalTable("COTIZACIONES")} (
-        CODCOTI_REF, CODPROD, NOMBRE_ASEG, TELEFONO, EMAIL, 
+        CODCOTI_REF, CODPROD, NOMBRE_ASEG, TELEFONO, EMAIL,
         PRIMA, SUMA_ASEG, CODINTER, CODOFIEMI, STSCOT, FECHACREA, CODUSUCREA
       ) VALUES (
-        'TEMP_REF', :codProd, :nombreAseg, :telefono, :email, 
+        'TEMP_REF', :codProd, :nombreAseg, :telefono, :email,
         :prima, :sumaAseg, :codInter, :codOfiEmi, 'VAL', SYSTIMESTAMP, :codUsuCrea
       ) RETURNING CODCOTI INTO :codcoti
     `;
 
-    const bindVarsCotizacion = {
+    const cotizacionRes = await connection.execute(insertCotizacionQuery, {
       codProd,
       nombreAseg,
       telefono: data.telefono || null,
       email: data.email || null,
-      prima,
-      sumaAseg: data.sumaAseg || null,
+      prima: Number(prima),
+      sumaAseg:
+        data.sumaAseg !== undefined && data.sumaAseg !== null
+          ? Number(data.sumaAseg)
+          : null,
       codInter: data.codInter || "000001",
       codOfiEmi: data.codOfiEmi || "100101",
       codUsuCrea,
       codcoti: { type: oracledb.NUMBER, dir: oracledb.BIND_OUT },
-    };
-
-    const cotizacionRes = await connection.execute(
-      insertCotizacionQuery,
-      bindVarsCotizacion,
-    );
+    });
     const codCoti = cotizacionRes.outBinds.codcoti[0];
 
     // 3. ACTUALIZAR EL CODCOTI_REF COMBINANDO EL CODPROD + EL CODCOTI RECIÉN GENERADO
     const codCotiRef = `${codProd}-${codCoti}`;
-    const updateRefQuery = `
-      UPDATE ${portalTable("COTIZACIONES")}
-      SET CODCOTI_REF = :codCotiRef 
-      WHERE CODCOTI = :codCoti
-    `;
-    await connection.execute(updateRefQuery, { codCotiRef, codCoti });
+    await connection.execute(
+      `UPDATE ${portalTable("COTIZACIONES")}
+       SET CODCOTI_REF = :codCotiRef
+       WHERE CODCOTI = :codCoti`,
+      { codCotiRef, codCoti },
+    );
 
     // 4. INSERTAR DETALLE DEL PLAN EN LA TABLA DEL PRODUCTO
-    const insertPlanQuery = `
-      INSERT INTO ${detailTable} (
-        CODCOTI, CODPROD, CODPLAN, REVPLAN, NOMBREPLAN, 
+    const nombrePlanRaw =
+      planData.nombrePlan || planData.name || planData.descPlan || null;
+
+    await connection.execute(
+      `INSERT INTO ${detailTable} (
+        CODCOTI, CODPROD, CODPLAN, REVPLAN, NOMBREPLAN,
         PRIMA, SUMA_ASEG, DEDUCIBLE, FECHACREA, CODUSUCREA
       ) VALUES (
-        :codCoti, :codProd, :codPlan, :revPlan, :nombrePlan, 
+        :codCoti, :codProd, :codPlan, :revPlan, :nombrePlan,
         :prima, :sumaAseg, :deducible, SYSTIMESTAMP, :codUsuCrea
-      )
-    `;
-    await connection.execute(insertPlanQuery, {
-      codCoti,
-      codProd: planData.codProd || codProd,
-      codPlan: planData.codPlan,
-      revPlan: planData.revPlan || planData.revplan || "01",
-      nombrePlan: planData.nombrePlan
-        ? String(planData.nombrePlan).toUpperCase()
-        : null,
-      prima: planData.prima,
-      sumaAseg: planData.sumaAseg,
-      deducible: planData.deducible !== undefined ? planData.deducible : null,
-      codUsuCrea,
-    });
+      )`,
+      {
+        codCoti,
+        codProd: planData.codProd || codProd,
+        codPlan: planData.codPlan,
+        revPlan: planData.revPlan || planData.revplan || "01",
+        nombrePlan: nombrePlanRaw ? String(nombrePlanRaw).toUpperCase() : null,
+        prima: planData.prima ?? planData.primaTotal ?? 0,
+        sumaAseg: planData.sumaAseg ?? planData.sumaAsegurada ?? 0,
+        deducible: planData.deducible !== undefined ? planData.deducible : null,
+        codUsuCrea,
+      },
+    );
 
-    // 5. INSERTAR ASEGURADOS / FAMILIARES MÚLTIPLES (Usando FECNAC)
+    // 5. INSERTAR ASEGURADOS / FAMILIARES MÚLTIPLES
     const insertAsegQuery = `
       INSERT INTO ${asegTable} (
         CODCOTI, CODPARENT, FECNAC, PRIMA, FECHACREA, CODUSUCREA
@@ -640,41 +631,50 @@ const saveQuoteInTables = async (
       });
     }
 
-    // 6. INSERTAR COBERTURAS SEPARADAS POR PARENTESCO / NROASE EN WEBPORTAL.COTIZACION_HCM_COB
-    const planCod = hcmPlan.codPlan;
-    const planRev = hcmPlan.revPlan || hcmPlan.revplan || null;
+    // 6. INSERTAR COBERTURAS
+    const planCod = planData.codPlan;
+    const planRev = planData.revPlan || planData.revplan || null;
 
-    const coberturasDelPlan = listaCoberturas.filter((cob) => {
+    const coberturasDelPlan = coberturas.filter((cob) => {
       const matchPlan = !cob.codPlan || String(cob.codPlan) === String(planCod);
       const matchRev =
         !cob.revPlan || !planRev || String(cob.revPlan) === String(planRev);
       return matchPlan && matchRev;
     });
 
+    const multiAsegurado = asegurados.length > 1;
+
+    for (const cob of coberturasDelPlan) {
+      const rawNro = cob.nroAse ?? cob.nroase ?? null;
+      if (multiAsegurado && (rawNro === null || isNaN(Number(rawNro)))) {
+        throw new Error(
+          `LA COBERTURA ${cob.codCobert ?? cob.cod} NO TRAE NROASE (COTIZACIÓN CON ${asegurados.length} ASEGURADOS).`,
+        );
+      }
+    }
+
     const insertCobQuery = `
       INSERT INTO ${cobTable} (
-        CODCOTI, CODCOBERT, DESCCOBERT, SUMAASEG_COB, DEDUCIBLE, PRIMA_COB, FECHACREA, CODUSUCREA
+        CODCOTI, NROASE, CODPARENT, CODCOBERT, DESCCOBERT, SUMAASEG_COB,
+        DEDUCIBLE, PRIMA_COB, FECHACREA, CODUSUCREA
       ) VALUES (
-        :codCoti, :codCobert, :codParent, :nroAse, :descCobert, :sumaAsegCob, :deducible, :primaCob, SYSTIMESTAMP, :codUsuCrea
+        :codCoti, :nroAse, :codParent, :codCobert, :descCobert, :sumaAsegCob,
+        :deducible, :primaCob, SYSTIMESTAMP, :codUsuCrea
       )
     `;
 
     for (const cob of coberturasDelPlan) {
-      const nroAseVal =
-        cob.nroAse !== undefined && cob.nroAse !== null
-          ? Number(cob.nroAse)
-          : cob.nroase !== undefined && cob.nroase !== null
-            ? Number(cob.nroase)
-            : null;
+      const rawNro = cob.nroAse ?? cob.nroase ?? null;
 
       await connection.execute(insertCobQuery, {
         codCoti,
-        codCobert: cob.codCobert ?? cob.cod,
+        nroAse: rawNro !== null ? Number(rawNro) : 1, // 1 solo si hay un único asegurado
         codParent: cob.codParent ?? cob.codparent ?? null,
-        nroAse: nroAseVal,
-        descCobert: (cob.descCobert ?? cob.desc)
-          ? String(cob.descCobert ?? cob.desc).toUpperCase()
-          : null,
+        codCobert: cob.codCobert ?? cob.cod,
+        descCobert:
+          (cob.descCobert ?? cob.desc)
+            ? String(cob.descCobert ?? cob.desc).toUpperCase()
+            : null,
         sumaAsegCob:
           cob.sumaAsegCob !== undefined && cob.sumaAsegCob !== null
             ? Number(cob.sumaAsegCob)
@@ -695,7 +695,6 @@ const saveQuoteInTables = async (
       });
     }
 
-    // COMMIT DE TODA LA TRANSACCIÓN ATÓMICA
     await connection.commit();
 
     return {
@@ -714,6 +713,7 @@ const saveQuoteInTables = async (
         logger.error(`ERROR AL REALIZAR ROLLBACK EN ${logLabel}:`, rbErr);
       }
     }
+
     logger.error("ERROR AL GUARDAR LA COTIZACIÓN EN ORACLE:", error);
     return {
       status: false,
@@ -979,10 +979,11 @@ const getQuoteFromTables = async ({
 const emitPolicy = async (payload) => {
   const query = `
     BEGIN
-      webportal.pr_portal.emitir(
+      webportal.pr_portal.emitir_hcm(
         :p_json,
         :nidepol,
-        :nnumfinanc
+        :nnumfinanc,
+        :vnumpol_full
       );
     END;
   `;
@@ -1009,6 +1010,11 @@ const emitPolicy = async (payload) => {
         dir: oracledb.BIND_INOUT,
         val: null,
       },
+      vnumpol_full: {
+        type: oracledb.STRING,
+        dir: oracledb.BIND_OUT,
+        maxSize: 100,
+      },
     };
 
     const result = await connection.execute(query, binds, {
@@ -1017,24 +1023,13 @@ const emitPolicy = async (payload) => {
 
     const idepol = result.outBinds?.nidepol ?? null;
     const numfinanc = result.outBinds?.nnumfinanc ?? null;
-
-    let numpol = null;
-    if (idepol) {
-      const polRes = await connection.execute(
-        `SELECT NUMPOL FROM ${acselTable('"POLIZA"')} WHERE IDEPOL = :idepol`,
-        { idepol: Number(idepol) },
-        { outFormat: oracledb.OUT_FORMAT_OBJECT }
-      );
-      if (polRes.rows && polRes.rows.length > 0) {
-        numpol = polRes.rows[0].NUMPOL ?? null;
-      }
-    }
+    const numpolFull = result.outBinds?.vnumpol_full ?? null;
 
     return {
       data: {
         idepol: idepol !== null ? Number(idepol) : null,
         numfinanc: numfinanc !== null ? Number(numfinanc) : null,
-        numpol,
+        numpolFull,
       },
     };
   } catch (error) {

@@ -20,6 +20,9 @@ router
     .post("/municipality", valrepController.getMunicipality)
     .post("/lval", valrepController.getLval)
     .post("/parent", valrepController.getParent)
-    .post("/funerario/parent", valrepController.getFuneralParent);
+    .post("/funerario/parent", valrepController.getFuneralParent)
+
+    .post("/questions", valrepController.getQuestions)
+    .post("/enfermedades", valrepController.getEnfermedades)
        
 export default router;

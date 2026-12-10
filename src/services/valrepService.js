@@ -170,6 +170,42 @@ export const getFuneralParents = async () => {
     return result.data;
 };
 
+export const getQuestions = async () => {
+    const cacheKey = 'catalog_questions_1007';
+    const cached = getFromCache(cacheKey);
+    if (cached) return cached;
+
+    const result = await Valrep.getQuestions();
+
+    if (result.error) {
+        const err = new Error(result.error);
+        err.statusCode = 500;
+        err.isOperational = true;
+        throw err;
+    }
+
+    setInCache(cacheKey, result.data);
+    return result.data;
+};
+
+export const getEnfermedades = async () => {
+    const cacheKey = 'catalog_enfermedades_1007';
+    const cached = getFromCache(cacheKey);
+    if (cached) return cached;
+
+    const result = await Valrep.getEnfermedades();
+
+    if (result.error) {
+        const err = new Error(result.error);
+        err.statusCode = 500;
+        err.isOperational = true;
+        throw err;
+    }
+
+    setInCache(cacheKey, result.data);
+    return result.data;
+};
+
 export default {
     getCountries,
     getStates,
@@ -177,5 +213,7 @@ export default {
     getMunicipalities,
     getLvals,
     getParents,
-    getFuneralParents
+    getFuneralParents,
+    getQuestions,
+    getEnfermedades
 };
