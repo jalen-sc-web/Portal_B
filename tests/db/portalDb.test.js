@@ -100,18 +100,26 @@ describe('Portal DB - Capa de Acceso a Datos de Acsel / Clientes (Mocks)', () =>
   });
 
   test('[S005-DPOR] Debería consultar tarifas funerarias en Acsel y cerrar la conexión', async () => {
-    const mockRows = [{ CODPLAN: '80', REVPLAN: '001', PRIMACOBERT: 21, SUMAASEG: 1000 }];
-    mockConnection.execute.mockResolvedValue({ rows: mockRows });
+    const mockRows = [{ CODPLAN: '80', REVPLAN: '001', ID_FAMILIAR: 1, PRIMACOBERT: 21, SUMAASEG: 1000 }];
+    const mockCursor = {
+      getRows: vi.fn().mockResolvedValue(mockRows),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    mockConnection.execute.mockResolvedValue({ outBinds: { cursor: mockCursor } });
 
     const result = await Portal.getFuneralRate({ indTipoPlan: 'I', familiares: '0001:1988-06-15' });
 
     expect(result.status).toBe(true);
     expect(result.data).toEqual(mockRows);
     expect(mockConnection.execute).toHaveBeenCalledWith(
-      expect.stringContaining('PRIMA_COBERT_PROD'),
-      { indTipoPlan: 'I', familiares: '0001:1988-06-15' },
+      expect.stringContaining('OBTENER_TARIFA_FUN_COMPLETA'),
+      expect.objectContaining({
+        indTipoPlan: expect.objectContaining({ val: 'I' }),
+        familiares: expect.objectContaining({ val: '0001:1988-06-15' }),
+      }),
       expect.anything()
     );
+    expect(mockCursor.close).toHaveBeenCalledTimes(1);
     expect(mockConnection.close).toHaveBeenCalledTimes(1);
   });
 
@@ -158,5 +166,67 @@ describe('Portal DB - Capa de Acceso a Datos de Acsel / Clientes (Mocks)', () =>
     );
     expect(mockConnection.commit).toHaveBeenCalledTimes(1);
     expect(mockConnection.close).toHaveBeenCalledTimes(1);
+  });
+
+  test('[S007-DPOR] getFuneralQuoteById debe consultar COTIZACION_FUN_COB (no COTIZACION_HCM_COB)', async () => {
+    mockConnection.execute
+      .mockResolvedValueOnce({
+        rows: [{
+          CODCOTI: 465,
+          CODCOTI_REF: '1010-465',
+          CODPROD: '1010',
+          NOMBRE_ASEG: 'JUAN PEREZ',
+          TELEFONO: '04121234567',
+          EMAIL: 'juan@example.com',
+          PRIMA: 34,
+          SUMA_ASEG: 3000,
+          CODINTER: '000001',
+          CODOFIEMI: '100101',
+          CODUSUCREA: 'PORTALASEG',
+        }],
+      })
+      .mockResolvedValueOnce({
+        rows: [{
+          CODPROD: '1010',
+          CODPLAN: '80',
+          REVPLAN: '003',
+          NOMBREPLAN: '3.000$ TITULAR SOLO SERVFUNER.',
+          PRIMA: 34,
+          SUMA_ASEG: 3000,
+          DEDUCIBLE: 0,
+        }],
+      })
+      .mockResolvedValueOnce({
+        rows: [{ CODASEG: 1, CODPARENT: '0001', FECNAC: new Date('1990-01-01'), PRIMA: 34 }],
+      })
+      .mockResolvedValueOnce({
+        rows: [{ DESCRIP: 'TITULAR' }],
+      })
+      .mockResolvedValueOnce({
+        rows: [{
+          CODCOBERT: '1001',
+          CODPARENT: null,
+          NROASE: null,
+          DESCCOBERT: 'GASTOS FUNERARIOS',
+          SUMAASEG_COB: 3000,
+          DEDUCIBLE: 0,
+          PRIMA_COB: 34,
+        }],
+      });
+
+    const result = await Portal.getFuneralQuoteById({ codCoti: 465 });
+
+    expect(result.found).toBe(true);
+    expect(result.data.coberturas).toHaveLength(1);
+    expect(result.data.coberturas[0]).toMatchObject({
+      codCobert: '1001',
+      sumaAsegCob: 3000,
+      primaCob: 34,
+    });
+    expect(mockConnection.execute).toHaveBeenCalledWith(
+      expect.stringContaining('COTIZACION_FUN_COB'),
+      expect.objectContaining({ codCoti: 465 }),
+      expect.anything()
+    );
   });
 });

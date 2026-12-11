@@ -823,5 +823,172 @@ export const openApiSpec = {
         },
       },
     },
+    "/apixportal/api/v1/emision/config": {
+      get: {
+        tags: ["Emisión y Pagos"],
+        summary: "Obtener configuración pública de emisión y pagos",
+        description:
+          "Indica el modo activo de emisión (MOCK | ORACLE), el modo de verificación de pagos (SIMULATED | ORACLE) y las opciones de simulación disponibles en entorno de pruebas.",
+        responses: {
+          200: {
+            description: "Configuración pública obtenida exitosamente.",
+          },
+        },
+      },
+    },
+    "/apixportal/api/v1/emision/emitir": {
+      post: {
+        tags: ["Emisión y Pagos"],
+        summary: "Emitir póliza web a partir de una cotización",
+        description:
+          "Genera la emisión (MOCK o ORACLE) a partir de una cotización existente en WEBPORTAL y retorna el recibo pendiente de pago junto con la URL de pasarela. Es idempotente por codCoti.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["codCoti", "codProd", "holder", "asegurados"],
+                properties: {
+                  codCoti: { type: "number", example: 55 },
+                  codProd: { type: "string", example: "1007", description: "1007=HCM, 1010=Funerario" },
+                  holder: {
+                    type: "object",
+                    required: ["email"],
+                    properties: {
+                      email: { type: "string", format: "email", example: "asegurado@ejemplo.com" },
+                      phone: { type: "string", example: "04121234567" },
+                    },
+                  },
+                  asegurados: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      required: ["documentType", "documentNumber", "firstName", "lastName", "birthDate"],
+                      properties: {
+                        codParent: { type: "string", example: "0001" },
+                        documentType: { type: "string", example: "V" },
+                        documentNumber: { type: "string", example: "12345678" },
+                        firstName: { type: "string", example: "María" },
+                        lastName: { type: "string", example: "Pérez" },
+                        sex: { type: "string", example: "Femenino" },
+                        birthDate: { type: "string", example: "1992-05-10" },
+                        civilStatus: { type: "string", example: "Soltero(a)" },
+                        phone: { type: "string", example: "04121234567" },
+                        state: { type: "string", example: "01" },
+                        city: { type: "string", example: "01" },
+                        municipality: { type: "string", example: "01" },
+                        address: { type: "string", example: "Av. Principal" },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          201: { description: "Emisión registrada con recibo pendiente de pago." },
+          200: { description: "Se reutilizó una emisión activa previa para la cotización." },
+          400: { description: "Datos de entrada inválidos o producto no habilitado." },
+          404: { description: "Cotización no encontrada." },
+          422: { description: "Rechazo de negocio desde el core (ORA-20xxx)." },
+          501: { description: "Procedure del core aún configurado como placeholder." },
+        },
+      },
+    },
+    "/apixportal/api/v1/emision/estado": {
+      get: {
+        tags: ["Emisión y Pagos"],
+        summary: "Consultar estatus público de emisiones por cédula",
+        description:
+          "Consulta pública para la sección Reportar pago. Por privacidad expone únicamente estatus, producto, referencia y fecha (sin datos personales).",
+        parameters: [
+          {
+            name: "tipoid",
+            in: "query",
+            required: false,
+            schema: { type: "string", example: "V" },
+          },
+          {
+            name: "numid",
+            in: "query",
+            required: true,
+            schema: { type: "string", example: "12345678" },
+          },
+        ],
+        responses: {
+          200: { description: "Lista de estatus de emisiones asociadas al documento." },
+          400: { description: "Número de documento inválido." },
+        },
+      },
+    },
+    "/apixportal/api/v1/emision/{codEmi}/verificar-pago": {
+      post: {
+        tags: ["Emisión y Pagos"],
+        summary: "Validar el estado de pago de una emisión",
+        description:
+          "Verifica el pago del recibo (en modo SIMULATED acepta el campo simulacion; en ORACLE lo ignora). Si se confirma PAGADO, dispara el aprovisionamiento asíncrono de usuario.",
+        parameters: [
+          {
+            name: "codEmi",
+            in: "path",
+            required: true,
+            schema: { type: "number", example: 101 },
+          },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["numid"],
+                properties: {
+                  numid: { type: "string", example: "12345678" },
+                  simulacion: {
+                    type: "string",
+                    enum: ["PAGADO", "PENDIENTE", "NO_ENCONTRADO", "ERROR", "TIMEOUT"],
+                    example: "PAGADO",
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: { description: "Resultado de la verificación de pago." },
+          400: { description: "Parámetros inválidos." },
+          404: { description: "Emisión no encontrada para la cédula indicada." },
+        },
+      },
+    },
+    "/apixportal/api/v1/emision/consultar-usuario": {
+      post: {
+        tags: ["Emisión y Pagos"],
+        summary: "Asistente backup: verificar si el usuario ya fue creado",
+        description:
+          "Permite al asegurado verificar por cédula si su usuario ya existe en WEBPORTAL.USUARIO (muestra guía de ingreso) o si debe contactar a soporte, sin exponer correo ni datos sensibles.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["numid"],
+                properties: {
+                  tipoid: { type: "string", example: "V" },
+                  numid: { type: "string", example: "12345678" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: { description: "Instrucción resultante (INGRESO_EXISTENTE o SOPORTE)." },
+          400: { description: "Documento inválido." },
+        },
+      },
+    },
   },
 };

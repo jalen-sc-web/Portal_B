@@ -711,6 +711,13 @@ const handleSaveQuoteResult = (result) => {
     throw error;
   }
 
+  if (!result.status) {
+    return {
+      success: false,
+      message: result.message || "No se pudo guardar la cotización.",
+    };
+  }
+
   return {
     success: true,
     data: {
@@ -784,6 +791,7 @@ export const saveFuneralQuoteDetails = async ({
     coberturas,
     codUsuCrea,
   });
+  console.log("Payload para guardar cotización funeraria:", quotePayload);
   const result = await Portal.saveFuneralQuote(quotePayload);
   return handleSaveQuoteResult(result);
 };
@@ -934,7 +942,8 @@ export const getFuneralQuoteDetails = async ({ codCoti }) => {
     found: true,
     data: result.data,
     message:
-      result.message || "Cotización funeraria recuperada exitosamente para la emisión.",
+      result.message ||
+      "Cotización funeraria recuperada exitosamente para la emisión.",
   };
 };
 

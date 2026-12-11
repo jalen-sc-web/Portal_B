@@ -385,73 +385,33 @@ const getFuneralRate = async ({ indTipoPlan, familiares }) => {
   try {
     connection = await getAcselConnection();
 
-    const query = `
-      WITH fam AS (
-        SELECT ROWNUM AS ID_FAMILIAR,
-               REGEXP_SUBSTR(item, '[^:]+', 1, 1) AS COD_PARENT,
-               TO_DATE(REGEXP_SUBSTR(item, '[^:]+', 1, 2), 'YYYY-MM-DD') AS FEC_NAC
-        FROM (
-          SELECT REGEXP_SUBSTR(:familiares, '[^,]+', 1, LEVEL) AS item
-          FROM DUAL
-          CONNECT BY REGEXP_SUBSTR(:familiares, '[^,]+', 1, LEVEL) IS NOT NULL
-        )
-      )
-      SELECT pp.CODPLAN,
-             pp.REVPLAN,
-             pp.INDTIPOPLAN,
-             NVL(pp.DESCPLANPROD, 'Plan Funerario') AS DESCPLAN,
-             cp.CODCOBERT,
-             NVL(cr.DESCCOBERT, 'GASTOS FUNERARIOS') AS DESCCOBERT,
-             NVL(cp.MTODEDMIN, 0) AS DEDUCIBLE,
-             f.ID_FAMILIAR,
-             f.COD_PARENT AS CODPARENT,
-             PR.CALC_EDAD(SYSDATE, f.FEC_NAC, NVL(rpp.INDEDADACT, 'N')) AS EDADFAMILIAR,
-             pr.PRIMACOBERT,
-             pr.SUMAASEG,
-             pr.EDADINI,
-             pr.EDADFIN,
-             pr.MAXPARENT
-      FROM ${acselTable("PLAN_PROD")} pp
-      JOIN ${acselTable("COBERT_PLAN_PROD")} cp
-        ON cp.CODPROD = pp.CODPROD
-       AND cp.CODPLAN = pp.CODPLAN
-       AND cp.REVPLAN = pp.REVPLAN
-      LEFT JOIN ${acselTable("COBERT_RAMO")} cr
-        ON cr.CODRAMO = cp.CODRAMOPLAN
-       AND cr.CODCOBERT = cp.CODCOBERT
-      LEFT JOIN ${acselTable("RAMO_PLAN_PROD")} rpp
-        ON rpp.CODPROD = pp.CODPROD
-       AND rpp.CODPLAN = pp.CODPLAN
-       AND rpp.REVPLAN = pp.REVPLAN
-       AND rpp.CODRAMOPLAN = cp.CODRAMOPLAN
-      CROSS JOIN fam f
-      LEFT JOIN ${acselTable("PRIMA_COBERT_PROD")} pr
-        ON pr.CODPROD = pp.CODPROD
-       AND pr.CODPLAN = pp.CODPLAN
-       AND pr.REVPLAN = pp.REVPLAN
-       AND pr.CODRAMOPLAN = cp.CODRAMOPLAN
-       AND pr.CODCOBERT = cp.CODCOBERT
-       AND pr.CODPARENT = f.COD_PARENT
-       AND PR.CALC_EDAD(SYSDATE, f.FEC_NAC, NVL(rpp.INDEDADACT, 'N')) BETWEEN pr.EDADINI AND pr.EDADFIN
-      WHERE pp.CODPROD = '1010'
-        AND pp.STSPLAN = 'ACT'
-        AND pp.FECFINVIG > SYSDATE
-        AND pp.INDCOTIWEB = 'S'
-        AND pp.INDTIPOPLAN = :indTipoPlan
-        AND cp.INDCOBERTOBLIG = 'S'
-        AND cp.STSCOBERT = 'ACT'
-      ORDER BY pp.CODPLAN, pp.REVPLAN, cp.CODCOBERT, f.ID_FAMILIAR
-    `;
-
     const result = await connection.execute(
-      query,
-      { indTipoPlan, familiares },
-      { outFormat: oracledb.OUT_FORMAT_OBJECT },
+      `BEGIN
+         :cursor := WEBPORTAL.PR_PORTAL.OBTENER_TARIFA_FUN_COMPLETA(:familiares, :indTipoPlan);
+       END;`,
+      {
+        familiares: { val: familiares, type: oracledb.STRING },
+        indTipoPlan: { val: indTipoPlan, type: oracledb.STRING },
+        cursor: { type: oracledb.CURSOR, dir: oracledb.BIND_OUT },
+      },
+      {
+        outFormat: oracledb.OUT_FORMAT_OBJECT,
+      },
     );
+
+    const resultSet = result.outBinds.cursor;
+    const rawRows = await resultSet.getRows();
+    await resultSet.close();
+
+    const rows = rawRows.map((r) => ({
+      ...r,
+      ID_FAMILIAR: r.IDFAMILIAR ?? r.ID_FAMILIAR,
+      PRIMACOBERT: r.PRIMA ?? r.PRIMACOBERT,
+    }));
 
     return {
       status: true,
-      data: result.rows || [],
+      data: rows,
       message: "Tarifas funerarias obtenidas exitosamente.",
     };
   } catch (error) {
@@ -494,7 +454,8 @@ const saveQuoteInTables = async (
   }
 
   const planData = data.funPlan || data.hcmPlan;
-  const { codProd, prima, asegurados, coberturas } = data;
+  const { codProd, prima, asegurados, coberturas, coberturasPorParentesco } =
+    data;
 
   const nombreAseg = data.nombreAseg
     ? String(data.nombreAseg).toUpperCase()
@@ -666,6 +627,8 @@ const saveQuoteInTables = async (
     for (const cob of coberturasDelPlan) {
       const rawNro = cob.nroAse ?? cob.nroase ?? null;
 
+      console.log("cob", cob);
+
       await connection.execute(insertCobQuery, {
         codCoti,
         nroAse: rawNro !== null ? Number(rawNro) : 1, // 1 solo si hay un único asegurado
@@ -769,6 +732,7 @@ const getQuoteFromTables = async ({
   asegTable,
   cobTable,
   includeFunPlanAlias = false,
+  hasAsegCobColumns = true,
 }) => {
   if (!codCoti || isNaN(Number(codCoti))) {
     const error = new Error(
@@ -786,18 +750,17 @@ const getQuoteFromTables = async ({
 
     const prodCondition = codProdFilter ? " AND CODPROD = :codProdFilter" : "";
     const queryCotizacion = `
-            SELECT CODCOTI, CODCOTI_REF, CODPROD, NOMBRE_ASEG, TELEFONO, EMAIL, PRIMA, SUMA_ASEG
+            SELECT CODCOTI, CODCOTI_REF, CODPROD, NOMBRE_ASEG, TELEFONO, EMAIL, PRIMA, SUMA_ASEG,
+                   CODINTER, CODOFIEMI, CODUSUCREA
             FROM ${portalTable("COTIZACIONES")}
             WHERE CODCOTI = :codCoti${prodCondition}
         `;
     const cotiBinds = codProdFilter
       ? { codCoti: Number(codCoti), codProdFilter }
       : { codCoti: Number(codCoti) };
-    const cotiRes = await connection.execute(
-      queryCotizacion,
-      cotiBinds,
-      { outFormat: oracledb.OUT_FORMAT_OBJECT },
-    );
+    const cotiRes = await connection.execute(queryCotizacion, cotiBinds, {
+      outFormat: oracledb.OUT_FORMAT_OBJECT,
+    });
 
     if (!cotiRes.rows || cotiRes.rows.length === 0) {
       return {
@@ -901,11 +864,18 @@ const getQuoteFromTables = async ({
       }
     }
 
-    const queryCob = `
+    const queryCob = hasAsegCobColumns
+      ? `
             SELECT CODCOBERT, CODPARENT, NROASE, DESCCOBERT, SUMAASEG_COB, DEDUCIBLE, PRIMA_COB
-            FROM WEBPORTAL.COTIZACION_HCM_COB
+            FROM ${cobTable}
             WHERE CODCOTI = :codCoti
             ORDER BY NROASE NULLS LAST, CODCOBERT
+        `
+      : `
+            SELECT CODCOBERT, NULL AS CODPARENT, NULL AS NROASE, DESCCOBERT, SUMAASEG_COB, DEDUCIBLE, PRIMA_COB
+            FROM ${cobTable}
+            WHERE CODCOTI = :codCoti
+            ORDER BY CODCOBERT
         `;
     const cobRes = await connection.execute(
       queryCob,
@@ -932,6 +902,9 @@ const getQuoteFromTables = async ({
       email: coti.EMAIL,
       prima: Number(coti.PRIMA || 0),
       sumaAseg: Number(coti.SUMA_ASEG || 0),
+      codInter: coti.CODINTER || "000001",
+      codOfiEmi: coti.CODOFIEMI || "100101",
+      codUsuCrea: coti.CODUSUCREA || "PORTALASEG",
 
       ...(includeFunPlanAlias ? { funPlan: mappedPlan } : {}),
       hcmPlan: mappedPlan,
@@ -947,7 +920,10 @@ const getQuoteFromTables = async ({
       coberturas: (cobRes.rows || []).map((cob) => ({
         codCobert: cob.CODCOBERT,
         codParent: cob.CODPARENT || null,
-        nroAse: cob.NROASE !== undefined && cob.NROASE !== null ? Number(cob.NROASE) : null,
+        nroAse:
+          cob.NROASE !== undefined && cob.NROASE !== null
+            ? Number(cob.NROASE)
+            : null,
         descCobert: cob.DESCCOBERT,
         sumaAsegCob: Number(cob.SUMAASEG_COB || 0),
         deducible: Number(cob.DEDUCIBLE || 0),
@@ -992,7 +968,8 @@ const emitPolicy = async (payload) => {
   try {
     connection = await getAcselConnection();
 
-    const jsonPayload = typeof payload === "string" ? payload : JSON.stringify(payload);
+    const jsonPayload =
+      typeof payload === "string" ? payload : JSON.stringify(payload);
 
     const binds = {
       p_json: {
@@ -1066,7 +1043,43 @@ const getFuneralQuoteById = async ({ codCoti }) => {
     asegTable: portalTable("COTIZACION_FUN_ASEG"),
     cobTable: portalTable("COTIZACION_FUN_COB"),
     includeFunPlanAlias: true,
+    hasAsegCobColumns: false,
   });
+};
+
+const updateQuoteIdepol = async (codCoti, idepol) => {
+  if (!codCoti || idepol == null) {
+    return { success: false };
+  }
+  let connection;
+  try {
+    connection = await getPortalConnection();
+    const sql = `
+      UPDATE ${portalTable("COTIZACIONES")}
+      SET IDEPOL = :idepol,
+          FECHAMOD = SYSTIMESTAMP
+      WHERE CODCOTI = :codCoti
+    `;
+    const result = await connection.execute(
+      sql,
+      { idepol: Number(idepol), codCoti: Number(codCoti) },
+      { autoCommit: true },
+    );
+    return { success: result.rowsAffected === 1 };
+  } catch (err) {
+    logger.warn(
+      "No se pudo actualizar IDEPOL en WEBPORTAL.COTIZACIONES",
+      "PortalDB.updateQuoteIdepol",
+      { codCoti, idepol, error: err?.message },
+    );
+    return { success: false };
+  } finally {
+    if (connection) {
+      try {
+        await connection.close();
+      } catch {}
+    }
+  }
 };
 
 export default {
@@ -1078,6 +1091,6 @@ export default {
   getQuoteById,
   emitPolicy,
   saveFuneralQuote,
-  getQuoteById,
-  getFuneralQuoteById
+  getFuneralQuoteById,
+  updateQuoteIdepol,
 };
