@@ -964,12 +964,352 @@ const emitPolicy = async (payload) => {
     END;
   `;
 
-  let connection;
-  try {
-    connection = await getAcselConnection();
+  // --- WEBPORTAL (portalConnection) ---
+  const insertDeclSaludQuery = `
+    INSERT INTO webportal.cotizacion_decla_salud (
+      codcoti,
+      nroase,
+      coditem,
+      codsubitem,
+      valor,
+      observacion
+    )
+    SELECT
+      :codcoti,
+      jt.nroase,
+      jt.coditem,
+      jt.codsubitem,
+      CASE
+        WHEN UPPER(TRIM(jt.valor)) = 'S' THEN 'S'
+        ELSE 'N'
+      END AS valor,
+      jt.observacion
+    FROM JSON_TABLE(
+           :p_decl_json,
+           '$[*]'
+           COLUMNS (
+             nroase      NUMBER         PATH '$.nroase',
+             coditem     VARCHAR2(30)   PATH '$.coditem',
+             codsubitem  VARCHAR2(30)   PATH '$.codsubitem',
+             valor       VARCHAR2(10)   PATH '$.valor',
+             observacion VARCHAR2(4000) PATH '$.observacion'
+           )
+         ) jt
+    WHERE jt.coditem IS NOT NULL
+  `;
 
-    const jsonPayload =
-      typeof payload === "string" ? payload : JSON.stringify(payload);
+  const insertDatPartQuery = `
+    INSERT INTO webportal.cotizacion_dat_particulares (
+      codcoti,
+      nroase,
+      peso,
+      estatura,
+      fecingcia,
+      indhabtab,
+      indhabalc
+    )
+    SELECT
+      :codcoti,
+      jt.nroase,
+      jt.peso,
+      jt.estatura,
+      CASE
+        WHEN REGEXP_LIKE(TRIM(jt.fecingcia), '^\\d{4}-\\d{2}-\\d{2}$')
+          THEN TO_DATE(TRIM(jt.fecingcia), 'YYYY-MM-DD')
+        WHEN REGEXP_LIKE(TRIM(jt.fecingcia), '^\\d{2}/\\d{2}/\\d{4}$')
+          THEN TO_DATE(TRIM(jt.fecingcia), 'DD/MM/YYYY')
+        ELSE NULL
+      END AS fecingcia,
+      CASE
+        WHEN UPPER(TRIM(jt.indhabtab)) = 'S' THEN 'S'
+        ELSE 'N'
+      END AS indhabtab,
+      CASE
+        WHEN UPPER(TRIM(jt.indhabalc)) = 'S' THEN 'S'
+        ELSE 'N'
+      END AS indhabalc
+    FROM JSON_TABLE(
+           :p_dp_json,
+           '$[*]'
+           COLUMNS (
+             nroase    NUMBER       PATH '$.nroase',
+             peso      NUMBER       PATH '$.peso',
+             estatura  NUMBER       PATH '$.estatura',
+             fecingcia VARCHAR2(20) PATH '$.fecingcia',
+             indhabtab VARCHAR2(10) PATH '$.indhabtab',
+             indhabalc VARCHAR2(10) PATH '$.indhabalc'
+           )
+         ) jt
+    WHERE jt.nroase IS NOT NULL
+  `;
+
+  const insertEnfermedadesQuery = `
+    INSERT INTO webportal.cotizacion_enfermedades (
+      codcoti,
+      nroase,
+      codenftit,
+      codenfstit,
+      codenfer,
+      indenfcub,
+      observacion,
+      fecinival,
+      fecfinval
+    )
+    SELECT
+      :codcoti,
+      jt.nroase,
+      jt.codenftit,
+      jt.codenfstit,
+      jt.codenfer,
+      CASE
+        WHEN UPPER(TRIM(jt.indenfcub)) = 'S' THEN 'S'
+        ELSE 'N'
+      END AS indenfcub,
+      jt.observacion,
+      CASE
+        WHEN REGEXP_LIKE(TRIM(jt.fecinival), '^\\d{4}-\\d{2}-\\d{2}$')
+          THEN TO_DATE(TRIM(jt.fecinival), 'YYYY-MM-DD')
+        WHEN REGEXP_LIKE(TRIM(jt.fecinival), '^\\d{2}/\\d{2}/\\d{4}$')
+          THEN TO_DATE(TRIM(jt.fecinival), 'DD/MM/YYYY')
+        ELSE NULL
+      END AS fecinival,
+      CASE
+        WHEN REGEXP_LIKE(TRIM(jt.fecfinval), '^\\d{4}-\\d{2}-\\d{2}$')
+          THEN TO_DATE(TRIM(jt.fecfinval), 'YYYY-MM-DD')
+        WHEN REGEXP_LIKE(TRIM(jt.fecfinval), '^\\d{2}/\\d{2}/\\d{4}$')
+          THEN TO_DATE(TRIM(jt.fecfinval), 'DD/MM/YYYY')
+        ELSE NULL
+      END AS fecfinval
+    FROM JSON_TABLE(
+           :p_enf_json,
+           '$[*]'
+           COLUMNS (
+             nroase      NUMBER         PATH '$.nroase',
+             codenftit   VARCHAR2(20)   PATH '$.codenftit',
+             codenfstit  VARCHAR2(20)   PATH '$.codenfstit',
+             codenfer    VARCHAR2(30)   PATH '$.codenfer',
+             indenfcub   VARCHAR2(10)   PATH '$.indenfcub',
+             observacion VARCHAR2(4000) PATH '$.observacion',
+             fecinival   VARCHAR2(20)   PATH '$.fecinival',
+             fecfinval   VARCHAR2(20)   PATH '$.fecfinval'
+           )
+         ) jt
+    WHERE jt.nroase IS NOT NULL
+      AND jt.codenfer IS NOT NULL
+  `;
+
+  // --- CONSSEG (acselConnection) ---
+  const selectIdeasegPorPolizaQuery = `
+    SELECT ideaseg
+    FROM consseg.asegurado
+    WHERE idepol = :idepol
+    ORDER BY ideaseg
+  `;
+
+  const mergeDeclSaludConssegQuery = `
+    MERGE INTO consseg.declaracion_salud_aseg dsa
+    USING (
+      SELECT
+        TO_NUMBER(TRIM(jt.ideaseg_str)) AS ideaseg,
+        TRIM(jt.coditem) AS coditem,
+        NULLIF(TRIM(jt.codsubitem), '') AS codsubitem,
+        jt.valor,
+        jt.observacion
+      FROM JSON_TABLE(
+             :p_decl_consseg_json,
+             '$[*]'
+             COLUMNS (
+               ideaseg_str VARCHAR2(30)   PATH '$.ideaseg',
+               coditem     VARCHAR2(30)   PATH '$.coditem',
+               codsubitem  VARCHAR2(30)   PATH '$.codsubitem',
+               valor       VARCHAR2(10)   PATH '$.valor',
+               observacion VARCHAR2(4000) PATH '$.observacion'
+             )
+           ) jt
+      WHERE jt.ideaseg_str IS NOT NULL
+        AND REGEXP_LIKE(TRIM(jt.ideaseg_str), '^\\d+$')
+        AND TRIM(jt.coditem) IS NOT NULL
+    ) cot
+       ON (
+            dsa.ideaseg = cot.ideaseg
+        AND TO_CHAR(dsa.coditem) = cot.coditem
+        AND NVL(TO_CHAR(dsa.codsubitem), '#') = NVL(cot.codsubitem, '#')
+       )
+    WHEN MATCHED THEN
+      UPDATE SET
+        dsa.valor       = NVL(cot.valor, 'U'),
+        dsa.observacion = cot.observacion
+  `;
+
+  const mergeDatPartConssegQuery = `
+    MERGE INTO consseg.dat_particulares_hcm dpa
+    USING (
+      SELECT
+        TO_NUMBER(TRIM(jt.ideaseg_str)) AS ideaseg,
+        CASE
+          WHEN jt.numcert_str IS NOT NULL AND REGEXP_LIKE(TRIM(jt.numcert_str), '^\\d+$')
+            THEN TO_NUMBER(TRIM(jt.numcert_str))
+          ELSE 1
+        END AS numcert,
+        CASE
+          WHEN jt.estatura_str IS NOT NULL AND REGEXP_LIKE(TRIM(jt.estatura_str), '^\\d+(\\.\\d+)?$') THEN
+            CASE
+              WHEN TO_NUMBER(TRIM(jt.estatura_str), '999990.99999', 'NLS_NUMERIC_CHARACTERS = ''.,''') > 3
+                THEN LEAST(9.99, ROUND(TO_NUMBER(TRIM(jt.estatura_str), '999990.99999', 'NLS_NUMERIC_CHARACTERS = ''.,''') / 100, 2))
+              ELSE LEAST(9.99, ROUND(TO_NUMBER(TRIM(jt.estatura_str), '999990.99999', 'NLS_NUMERIC_CHARACTERS = ''.,'''), 2))
+            END
+          ELSE NULL
+        END AS estatura,
+        CASE
+          WHEN jt.peso_str IS NOT NULL AND REGEXP_LIKE(TRIM(jt.peso_str), '^\\d+(\\.\\d+)?$')
+            THEN LEAST(999.999, ROUND(TO_NUMBER(TRIM(jt.peso_str), '999990.99999', 'NLS_NUMERIC_CHARACTERS = ''.,'''), 3))
+          ELSE NULL
+        END AS peso,
+        SUBSTR(NVL(UPPER(TRIM(jt.indhabtab)), 'N'), 1, 1) AS indhabtab,
+        SUBSTR(NVL(UPPER(TRIM(jt.indhabalc)), 'N'), 1, 1) AS indhabalc,
+        CASE
+          WHEN REGEXP_LIKE(TRIM(jt.fecingcia), '^\\d{4}-\\d{2}-\\d{2}$')
+            THEN TO_DATE(TRIM(jt.fecingcia), 'YYYY-MM-DD')
+          WHEN REGEXP_LIKE(TRIM(jt.fecingcia), '^\\d{2}/\\d{2}/\\d{4}$')
+            THEN TO_DATE(TRIM(jt.fecingcia), 'DD/MM/YYYY')
+          ELSE TRUNC(SYSDATE)
+        END AS fecingcia
+      FROM JSON_TABLE(
+             :p_dp_consseg_json,
+             '$[*]'
+             COLUMNS (
+               ideaseg_str  VARCHAR2(30) PATH '$.ideaseg',
+               numcert_str  VARCHAR2(30) PATH '$.numcert',
+               peso_str     VARCHAR2(30) PATH '$.peso',
+               estatura_str VARCHAR2(30) PATH '$.estatura',
+               fecingcia    VARCHAR2(20) PATH '$.fecingcia',
+               indhabtab    VARCHAR2(10) PATH '$.indhabtab',
+               indhabalc    VARCHAR2(10) PATH '$.indhabalc'
+             )
+           ) jt
+      WHERE jt.ideaseg_str IS NOT NULL
+        AND REGEXP_LIKE(TRIM(jt.ideaseg_str), '^\\d+$')
+    ) cot_dp
+       ON (dpa.ideaseg = cot_dp.ideaseg)
+    WHEN MATCHED THEN
+      UPDATE SET
+        dpa.idepol      = :p_idepol,
+        dpa.numcert     = NVL(cot_dp.numcert, 1),
+        dpa.codramocert = SUBSTR(NVL(:p_codramocert, '1007'), 1, 4),
+        dpa.codplan     = SUBSTR(NVL(:p_codplan, '001'), 1, 3),
+        dpa.revplan     = SUBSTR(NVL(:p_revplan, '001'), 1, 3),
+        dpa.estatura    = cot_dp.estatura,
+        dpa.peso        = cot_dp.peso,
+        dpa.indhabtab   = cot_dp.indhabtab,
+        dpa.indhabalc   = cot_dp.indhabalc,
+        dpa.fecingcia   = cot_dp.fecingcia
+    WHEN NOT MATCHED THEN
+      INSERT (
+        ideaseg,
+        idepol,
+        numcert,
+        codramocert,
+        codplan,
+        revplan,
+        peso,
+        estatura,
+        fecingcia,
+        indhabtab,
+        indhabalc
+      )
+      VALUES (
+        cot_dp.ideaseg,
+        :p_idepol,
+        NVL(cot_dp.numcert, 1),
+        SUBSTR(NVL(:p_codramocert, '1007'), 1, 4),
+        SUBSTR(NVL(:p_codplan, '001'), 1, 3),
+        SUBSTR(NVL(:p_revplan, '001'), 1, 3),
+        cot_dp.peso,
+        cot_dp.estatura,
+        cot_dp.fecingcia,
+        cot_dp.indhabtab,
+        cot_dp.indhabalc
+      )
+  `;
+
+  const insertEnfermedadesConssegQuery = `
+    INSERT INTO consseg.enfe_aseg (
+      ideaseg,
+      codenftit,
+      codenfstit,
+      codenfer,
+      indenfcub,
+      observacion,
+      fecinival,
+      fecfinval
+    )
+    SELECT
+      TO_NUMBER(TRIM(jt.ideaseg_str)) AS ideaseg,
+      jt.codenftit,
+      jt.codenfstit,
+      jt.codenfer,
+      CASE
+        WHEN UPPER(TRIM(jt.indenfcub)) = 'S' THEN 'S'
+        ELSE 'N'
+      END AS indenfcub,
+      SUBSTR(jt.observacion, 1, 250) AS observacion,
+      CASE
+        WHEN REGEXP_LIKE(TRIM(jt.fecinival), '^\\d{4}-\\d{2}-\\d{2}$')
+          THEN TO_DATE(TRIM(jt.fecinival), 'YYYY-MM-DD')
+        WHEN REGEXP_LIKE(TRIM(jt.fecinival), '^\\d{2}/\\d{2}/\\d{4}$')
+          THEN TO_DATE(TRIM(jt.fecinival), 'DD/MM/YYYY')
+        ELSE NULL
+      END AS fecinival,
+      CASE
+        WHEN REGEXP_LIKE(TRIM(jt.fecfinval), '^\\d{4}-\\d{2}-\\d{2}$')
+          THEN TO_DATE(TRIM(jt.fecfinval), 'YYYY-MM-DD')
+        WHEN REGEXP_LIKE(TRIM(jt.fecfinval), '^\\d{2}/\\d{2}/\\d{4}$')
+          THEN TO_DATE(TRIM(jt.fecfinval), 'DD/MM/YYYY')
+        ELSE NULL
+      END AS fecfinval
+    FROM JSON_TABLE(
+           :p_enf_consseg_json,
+           '$[*]'
+           COLUMNS (
+             ideaseg_str VARCHAR2(30)  PATH '$.ideaseg',
+             codenftit   VARCHAR2(20)  PATH '$.codenftit',
+             codenfstit  VARCHAR2(20)  PATH '$.codenfstit',
+             codenfer    VARCHAR2(30)  PATH '$.codenfer',
+             indenfcub   VARCHAR2(10)  PATH '$.indenfcub',
+             observacion VARCHAR2(250) PATH '$.observacion',
+             fecinival   VARCHAR2(20)  PATH '$.fecinival',
+             fecfinval   VARCHAR2(20)  PATH '$.fecfinval'
+           )
+         ) jt
+    WHERE jt.ideaseg_str IS NOT NULL
+      AND REGEXP_LIKE(TRIM(jt.ideaseg_str), '^\\d+$')
+      AND jt.codenfer IS NOT NULL
+  `;
+
+  const postEmisionQuery = `
+    BEGIN
+      webportal.pr_portal.post_emision_hcm(
+        p_idepol    => :p_idepol,
+        p_numfinanc => :p_numfinanc,
+        p_ideaseg   => :p_ideaseg,
+        p_codprod   => :p_codprod,
+        p_codofiemi => :p_codofiemi,
+        p_numpol    => :p_numpol,
+        p_ideop     => :p_ideop,
+        p_stspol    => :p_stspol
+      );
+    END;
+  `;
+
+  let acselConnection;
+  let portalConnection;
+
+  try {
+    acselConnection = await getAcselConnection();
+
+    const parsedPayload =
+      typeof payload === "string" ? JSON.parse(payload) : payload;
+    const jsonPayload = JSON.stringify(parsedPayload);
 
     const binds = {
       p_json: {
@@ -994,7 +1334,7 @@ const emitPolicy = async (payload) => {
       },
     };
 
-    const result = await connection.execute(query, binds, {
+    const result = await acselConnection.execute(query, binds, {
       autoCommit: true,
     });
 
@@ -1002,23 +1342,540 @@ const emitPolicy = async (payload) => {
     const numfinanc = result.outBinds?.nnumfinanc ?? null;
     const numpolFull = result.outBinds?.vnumpol_full ?? null;
 
+    const codCoti = parsedPayload?.cotizacion?.codcoti ?? null;
+    const codRamoCert = String(parsedPayload?.cotizacion?.codprod || "1007");
+    const codPlan = String(parsedPayload?.cotizacion?.codplan || "");
+    const revPlan = String(parsedPayload?.cotizacion?.revplan || "01");
+
+    const declaracionesSalud = Array.isArray(parsedPayload?.declaracionesSalud)
+      ? parsedPayload.declaracionesSalud
+      : [];
+
+    const filasDeclaracion = [];
+    const filasDatosParticulares = [];
+    const filasEnfermedades = [];
+
+    for (let i = 0; i < declaracionesSalud.length; i++) {
+      const decl = declaracionesSalud[i];
+      const nroase = Number(decl?.nroase ?? i + 1);
+      const dp = decl?.datosparticulares ?? null;
+
+      if (dp && typeof dp === "object") {
+        const pesoNum =
+          dp.PESO !== undefined && dp.PESO !== null && dp.PESO !== ""
+            ? Number(dp.PESO)
+            : null;
+        const estaturaNum =
+          dp.ESTATURA !== undefined && dp.ESTATURA !== null && dp.ESTATURA !== ""
+            ? Number(dp.ESTATURA)
+            : null;
+        const fecIngRaw = String(dp.FECINGCIA ?? dp.fecingcia ?? "").trim();
+        const habTabRaw = String(dp.INDHABTAB ?? dp.indhabtab ?? "N")
+          .trim()
+          .toUpperCase();
+        const habAlcRaw = String(dp.INDHABALC ?? dp.indhabalc ?? "N")
+          .trim()
+          .toUpperCase();
+
+        const tieneDatos =
+          pesoNum !== null ||
+          estaturaNum !== null ||
+          fecIngRaw !== "" ||
+          habTabRaw === "S" ||
+          habAlcRaw === "S";
+
+        if (tieneDatos) {
+          filasDatosParticulares.push({
+            nroase,
+            peso: pesoNum !== null && !Number.isNaN(pesoNum) ? pesoNum : null,
+            estatura:
+              estaturaNum !== null && !Number.isNaN(estaturaNum)
+                ? estaturaNum
+                : null,
+            fecingcia: fecIngRaw || null,
+            indhabtab: habTabRaw === "S" ? "S" : "N",
+            indhabalc: habAlcRaw === "S" ? "S" : "N",
+          });
+        }
+      }
+
+      const respuestas = Array.isArray(decl?.respuestas)
+        ? decl.respuestas
+        : [];
+
+      for (const r of respuestas) {
+        const coditem = r?.CODITEM ?? r?.coditem ?? null;
+        if (!coditem) continue;
+
+        const rawVal = String(r?.RESPUESTA ?? r?.respuesta ?? r?.valor ?? "")
+          .trim()
+          .toUpperCase();
+        const valorSn = rawVal === "S" ? "S" : "N";
+
+        const rawObs =
+          valorSn === "S"
+            ? String(r?.OBSERVACION ?? r?.observacion ?? "").trim()
+            : "";
+
+        filasDeclaracion.push({
+          nroase,
+          coditem: String(coditem).trim(),
+          codsubitem:
+            r?.SUBCODITEM !== undefined &&
+            r?.SUBCODITEM !== null &&
+            String(r.SUBCODITEM).trim() !== ""
+              ? String(r.SUBCODITEM).trim()
+              : r?.codsubitem !== undefined &&
+                  r?.codsubitem !== null &&
+                  String(r.codsubitem).trim() !== ""
+                ? String(r.codsubitem).trim()
+                : null,
+          valor: valorSn,
+          observacion: rawObs ? rawObs : null,
+        });
+      }
+
+      const enfList = Array.isArray(decl?.enfermedades)
+        ? decl.enfermedades
+        : Array.isArray(decl?.enfermedadesSeleccionadas)
+          ? decl.enfermedadesSeleccionadas
+          : [];
+
+      if (enfList.length > 0) {
+        for (const enf of enfList) {
+          const codEnftitRaw = enf?.codenftit ?? enf?.CODENFTIT ?? null;
+          const codEnfstitRaw = enf?.codenfstit ?? enf?.CODENFSTIT ?? null;
+          const codEnfer = String(enf?.codenfer ?? enf?.CODENFER ?? "").trim();
+
+          if (!codEnfer) continue;
+
+          const fecIniRaw = String(enf?.fecinival ?? enf?.FECINIVAL ?? "").trim();
+          const fecFinRaw = String(enf?.fecfinval ?? enf?.FECFINVAL ?? "").trim();
+          const obsEnfRaw = String(enf?.observacion ?? enf?.OBSERVACION ?? "").trim();
+          const indCubRaw = String(enf?.indenfcub ?? enf?.INDENFCUB ?? "N")
+            .trim()
+            .toUpperCase();
+
+          filasEnfermedades.push({
+            nroase,
+            codenftit:
+              codEnftitRaw !== null && String(codEnftitRaw).trim() !== ""
+                ? String(codEnftitRaw).trim()
+                : null,
+            codenfstit:
+              codEnfstitRaw !== null && String(codEnfstitRaw).trim() !== ""
+                ? String(codEnfstitRaw).trim()
+                : null,
+            codenfer: codEnfer,
+            indenfcub: indCubRaw === "S" ? "S" : "N",
+            observacion: obsEnfRaw || null,
+            fecinival: fecIniRaw || null,
+            fecfinval: fecFinRaw || null,
+          });
+        }
+      }
+    }
+
+    // 1) Guardar primero en WEBPORTAL -> portalConnection
+    if (
+      idepol !== null &&
+      codCoti !== null &&
+      (filasDeclaracion.length > 0 ||
+        filasDatosParticulares.length > 0 ||
+        filasEnfermedades.length > 0)
+    ) {
+      portalConnection = await getPortalConnection();
+
+      if (filasDeclaracion.length > 0) {
+        try {
+          await portalConnection.execute(
+            insertDeclSaludQuery,
+            {
+              codcoti: Number(codCoti),
+              p_decl_json: {
+                type: oracledb.CLOB,
+                dir: oracledb.BIND_IN,
+                val: JSON.stringify(filasDeclaracion),
+              },
+            },
+            { autoCommit: false },
+          );
+        } catch (err) {
+          console.error("[STEP: insertDeclSaludQuery]", {
+            codcoti: codCoti,
+            filasDeclaracion,
+            err,
+          });
+          throw err;
+        }
+      }
+
+      if (filasDatosParticulares.length > 0) {
+        try {
+          await portalConnection.execute(
+            insertDatPartQuery,
+            {
+              codcoti: Number(codCoti),
+              p_dp_json: {
+                type: oracledb.CLOB,
+                dir: oracledb.BIND_IN,
+                val: JSON.stringify(filasDatosParticulares),
+              },
+            },
+            { autoCommit: false },
+          );
+        } catch (err) {
+          console.error("[STEP: insertDatPartQuery]", {
+            codcoti: codCoti,
+            filasDatosParticulares,
+            err,
+          });
+          throw err;
+        }
+      }
+
+      if (filasEnfermedades.length > 0) {
+        try {
+          await portalConnection.execute(
+            insertEnfermedadesQuery,
+            {
+              codcoti: Number(codCoti),
+              p_enf_json: {
+                type: oracledb.CLOB,
+                dir: oracledb.BIND_IN,
+                val: JSON.stringify(filasEnfermedades),
+              },
+            },
+            { autoCommit: false },
+          );
+        } catch (err) {
+          console.error("[STEP: insertEnfermedadesQuery]", {
+            codcoti: codCoti,
+            filasEnfermedades,
+            err,
+          });
+          throw err;
+        }
+      }
+
+      try {
+        await portalConnection.commit();
+      } catch (err) {
+        console.error("[STEP: commitPortal]", { codcoti: codCoti, err });
+        throw err;
+      }
+    }
+
+    // 2) Obtener todos los ideaseg en consseg.asegurado por idepol y sincronizar en CONSSEG -> acselConnection
+    let ideasegList = [];
+
+    if (idepol !== null) {
+      let asegResult;
+      try {
+        asegResult = await acselConnection.execute(
+          selectIdeasegPorPolizaQuery,
+          { idepol: Number(idepol) },
+          { outFormat: oracledb.OUT_FORMAT_OBJECT },
+        );
+      } catch (err) {
+        console.error("[STEP: selectIdeasegPorPolizaQuery]", { idepol, err });
+        throw err;
+      }
+
+      ideasegList = (asegResult.rows || [])
+        .map((row) => Number(row.IDEASEG ?? row.ideaseg))
+        .filter((val) => Number.isFinite(val));
+
+      if (
+        filasDeclaracion.length > 0 ||
+        filasDatosParticulares.length > 0 ||
+        filasEnfermedades.length > 0
+      ) {
+        const getIdeasegPorNroase = (nroase) => {
+          const idx = Number(nroase) - 1;
+          if (!Number.isFinite(idx) || idx < 0 || idx >= ideasegList.length) {
+            return null;
+          }
+          return ideasegList[idx];
+        };
+
+        const declConsseg = filasDeclaracion
+          .map((item) => {
+            const ideaseg = getIdeasegPorNroase(item.nroase);
+            if (!Number.isFinite(ideaseg)) return null;
+            return {
+              ideaseg,
+              coditem: item.coditem,
+              codsubitem: item.codsubitem,
+              valor: item.valor,
+              observacion: item.observacion,
+            };
+          })
+          .filter(Boolean);
+
+        const dpConsseg = filasDatosParticulares
+          .map((item) => {
+            const ideaseg = getIdeasegPorNroase(item.nroase);
+            if (!Number.isFinite(ideaseg)) return null;
+            return {
+              ideaseg,
+              numcert: 1,
+              peso: item.peso,
+              estatura: item.estatura,
+              fecingcia: item.fecingcia,
+              indhabtab: item.indhabtab,
+              indhabalc: item.indhabalc,
+            };
+          })
+          .filter(Boolean);
+
+        const enfConsseg =
+          filasEnfermedades.length > 0
+            ? filasEnfermedades
+                .map((item) => {
+                  const ideaseg = getIdeasegPorNroase(item.nroase);
+                  if (!Number.isFinite(ideaseg)) return null;
+                  return {
+                    ideaseg,
+                    codenftit: item.codenftit,
+                    codenfstit: item.codenfstit,
+                    codenfer: item.codenfer,
+                    indenfcub: item.indenfcub,
+                    observacion: item.observacion,
+                    fecinival: item.fecinival,
+                    fecfinval: item.fecfinval,
+                  };
+                })
+                .filter(Boolean)
+            : [];
+
+        if (declConsseg.length > 0) {
+          try {
+            await acselConnection.execute(
+              mergeDeclSaludConssegQuery,
+              {
+                p_decl_consseg_json: {
+                  type: oracledb.CLOB,
+                  dir: oracledb.BIND_IN,
+                  val: JSON.stringify(declConsseg),
+                },
+              },
+              { autoCommit: false },
+            );
+          } catch (err) {
+            console.error("[STEP: mergeDeclSaludConssegQuery]", {
+              idepol,
+              ideasegList,
+              declConsseg,
+              err,
+            });
+            throw err;
+          }
+        }
+
+        if (dpConsseg.length > 0) {
+          try {
+            await acselConnection.execute(
+              mergeDatPartConssegQuery,
+              {
+                p_idepol: Number(idepol),
+                p_codramocert: codRamoCert,
+                p_codplan: codPlan,
+                p_revplan: revPlan,
+                p_dp_consseg_json: {
+                  type: oracledb.CLOB,
+                  dir: oracledb.BIND_IN,
+                  val: JSON.stringify(dpConsseg),
+                },
+              },
+              { autoCommit: false },
+            );
+          } catch (err) {
+            console.error("[STEP: mergeDatPartConssegQuery]", {
+              idepol,
+              ideasegList,
+              codRamoCert,
+              codPlan,
+              revPlan,
+              dpConsseg,
+              err,
+            });
+            throw err;
+          }
+        }
+
+        if (enfConsseg.length > 0) {
+          try {
+            await acselConnection.execute(
+              insertEnfermedadesConssegQuery,
+              {
+                p_enf_consseg_json: {
+                  type: oracledb.CLOB,
+                  dir: oracledb.BIND_IN,
+                  val: JSON.stringify(enfConsseg),
+                },
+              },
+              { autoCommit: false },
+            );
+          } catch (err) {
+            console.error("[STEP: insertEnfermedadesConssegQuery]", {
+              idepol,
+              ideasegList,
+              enfConsseg,
+              err,
+            });
+            throw err;
+          }
+        }
+
+        if (
+          declConsseg.length > 0 ||
+          dpConsseg.length > 0 ||
+          enfConsseg.length > 0
+        ) {
+          try {
+            await acselConnection.commit();
+          } catch (err) {
+            console.error("[STEP: commitAcselConsseg]", { idepol, err });
+            throw err;
+          }
+        }
+      }
+    }
+
+    // 3) Evaluar controles técnicos (IMC / RDS) y activar si corresponde
+    let stspolFinal = null;
+    let ideopFinal = null;
+    let codprodFinal = null;
+    let codofiemiFinal = null;
+    let numpolFinal = null;
+
+    if (idepol !== null) {
+      const postEmisionBinds = {
+        p_idepol: {
+          type: oracledb.NUMBER,
+          dir: oracledb.BIND_IN,
+          val: Number(idepol),
+        },
+        p_numfinanc: {
+          type: oracledb.NUMBER,
+          dir: oracledb.BIND_IN,
+          val: numfinanc !== null ? Number(numfinanc) : null,
+        },
+        p_ideaseg: {
+          type: oracledb.NUMBER,
+          dir: oracledb.BIND_IN,
+          val: ideasegList.length > 0 ? ideasegList[0] : null,
+        },
+        p_codprod: {
+          type: oracledb.STRING,
+          dir: oracledb.BIND_OUT,
+          maxSize: 20,
+        },
+        p_codofiemi: {
+          type: oracledb.STRING,
+          dir: oracledb.BIND_OUT,
+          maxSize: 20,
+        },
+        p_numpol: {
+          type: oracledb.NUMBER,
+          dir: oracledb.BIND_OUT,
+        },
+        p_ideop: {
+          type: oracledb.NUMBER,
+          dir: oracledb.BIND_OUT,
+        },
+        p_stspol: {
+          type: oracledb.STRING,
+          dir: oracledb.BIND_OUT,
+          maxSize: 20,
+        },
+      };
+
+      try {
+        const postRes = await acselConnection.execute(
+          postEmisionQuery,
+          postEmisionBinds,
+          { autoCommit: true },
+        );
+
+        stspolFinal = postRes.outBinds?.p_stspol ?? null;
+        ideopFinal =
+          postRes.outBinds?.p_ideop !== undefined &&
+          postRes.outBinds?.p_ideop !== null
+            ? Number(postRes.outBinds.p_ideop)
+            : null;
+        codprodFinal = postRes.outBinds?.p_codprod ?? null;
+        codofiemiFinal = postRes.outBinds?.p_codofiemi ?? null;
+        numpolFinal =
+          postRes.outBinds?.p_numpol !== undefined &&
+          postRes.outBinds?.p_numpol !== null
+            ? Number(postRes.outBinds.p_numpol)
+            : null;
+      } catch (err) {
+        console.error("[STEP: postEmisionHcm]", {
+          idepol,
+          numfinanc,
+          ideaseg: ideasegList[0] ?? null,
+          err,
+        });
+        throw err;
+      }
+    }
+
+    const activada = stspolFinal === "ACT";
+    const numpolArmado =
+      numpolFull ||
+      (codprodFinal && codofiemiFinal && numpolFinal !== null
+        ? `${codprodFinal}-${codofiemiFinal}-${numpolFinal}`
+        : numpolFinal !== null
+          ? String(numpolFinal)
+          : null);
+
     return {
       data: {
         idepol: idepol !== null ? Number(idepol) : null,
         numfinanc: numfinanc !== null ? Number(numfinanc) : null,
         numpolFull,
+        numpol: numpolFinal,
+        numpolArmado,
+        ideop: ideopFinal,
+        stspol: stspolFinal,
+        activada,
+        enRevision: !activada,
       },
     };
   } catch (error) {
+    if (portalConnection) {
+      try {
+        await portalConnection.rollback();
+      } catch (rbErr) {
+        console.error("Error al hacer rollback en portal:", rbErr);
+      }
+    }
+    if (acselConnection) {
+      try {
+        await acselConnection.rollback();
+      } catch (rbErr) {
+        console.error("Error al hacer rollback en Acsel:", rbErr);
+      }
+    }
     console.error("Error al emitir póliza en Acsel (emitPolicy):", error);
     return {
       error: "ERROR EN LA BASE DE DATOS AL EMITIR LA PÓLIZA",
       rawError: error,
     };
   } finally {
-    if (connection) {
+    if (portalConnection) {
       try {
-        await connection.close();
+        await portalConnection.close();
+      } catch (err) {
+        console.error("Error al cerrar conexión de portal:", err);
+      }
+    }
+    if (acselConnection) {
+      try {
+        await acselConnection.close();
       } catch (err) {
         console.error("Error al cerrar conexión de emisión:", err);
       }
