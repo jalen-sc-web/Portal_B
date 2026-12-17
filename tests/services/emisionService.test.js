@@ -364,6 +364,97 @@ describe("EmisionService", () => {
     expect(emisionCronService.triggerProvisioningAsync).not.toHaveBeenCalled();
   });
 
+  test("consultarEstadoPorCedula debe marcar pólizas en STSPOL VAL pendientes como PRO sin permitir validar pago", async () => {
+    process.env.PAGO_PASARELA_URL = "https://pasarela.example/pagar?emi={codEmi}";
+    PortalDB.getEmittedQuotesByDocument.mockResolvedValue({
+      data: [
+        {
+          CODCOTI: 61,
+          CODCOTI_REF: "1007-61",
+          CODPROD: "1007",
+          STSCOT: "VAL",
+          STSPOL: "VAL",
+          STSREC: null,
+          IDEPOL: 6001,
+          PRIMA: 100,
+        },
+        {
+          CODCOTI: 62,
+          CODCOTI_REF: "1007-62",
+          CODPROD: "1007",
+          STSCOT: "VAL",
+          STSPOL: "VAL",
+          STSREC: "ACT",
+          IDEPOL: 6002,
+          PRIMA: 110,
+        },
+        {
+          CODCOTI: 63,
+          CODCOTI_REF: "1007-63",
+          CODPROD: "1007",
+          STSCOT: "VAL",
+          STSPOL: "VAL",
+          STSREC: "COB",
+          IDEPOL: 6003,
+          PRIMA: 120,
+        },
+      ],
+    });
+
+    const list = await emisionService.consultarEstadoPorCedula({
+      tipoId: "V",
+      numId: "19876543",
+    });
+
+    expect(list[0]).toMatchObject({
+      codEmi: 61,
+      estatus: "PRO",
+      estatusLabel: "En proceso",
+      puedeValidarPago: false,
+      pagoUrl: null,
+    });
+    expect(list[1]).toMatchObject({
+      codEmi: 62,
+      estatus: "PRO",
+      estatusLabel: "En proceso",
+      puedeValidarPago: false,
+      pagoUrl: null,
+    });
+    expect(list[2]).toMatchObject({
+      codEmi: 63,
+      estatus: "PAG",
+      estatusLabel: "Pagado",
+      puedeValidarPago: false,
+      pagoUrl: null,
+    });
+  });
+
+  test("verificarPago debe retornar PRO en proceso si la póliza sigue en STSPOL VAL sin pago", async () => {
+    PortalDB.getEmittedQuoteByCodCoti.mockResolvedValue({
+      data: { CODCOTI: 8, IDEPOL: 600, STSCOT: "VAL" },
+    });
+    PortalDB.getPolicyReceiptInfoByIdepol.mockResolvedValue({
+      data: { IDEPOL: 600, NUMID: "19876543", STSPOL: "VAL", STSREC: null, NUMREC: null },
+    });
+
+    const res = await emisionService.verificarPago({
+      codEmi: 8,
+      numid: "19876543",
+    });
+
+    expect(res).toMatchObject({
+      codEmi: 8,
+      estado: "PENDIENTE",
+      pagado: false,
+      estatus: "PRO",
+      estatusLabel: "En proceso",
+    });
+    expect(res.mensaje).toContain("en proceso");
+    expect(res.mensaje).toContain("15 días");
+    expect(paymentVerifier.verifyPayment).not.toHaveBeenCalled();
+    expect(emisionCronService.triggerProvisioningAsync).not.toHaveBeenCalled();
+  });
+
   test("consultarUsuarioBackup debe distinguir usuario existente vs soporte sin exponer correo", async () => {
     Auth.getUser.mockResolvedValueOnce({ data: { CODUSU: "19876543", EMAIL: "secret@mail.com" } });
     const existsRes = await emisionService.consultarUsuarioBackup({ numId: "19876543" });

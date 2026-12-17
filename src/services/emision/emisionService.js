@@ -9,6 +9,7 @@ import { PRODUCTS, resolveProduct } from "./productRegistry.js";
 
 const STATUS_LABELS = {
   PEP: "Pendiente de pago",
+  PRO: "En proceso",
   PAG: "Pagado",
 };
 
@@ -118,7 +119,9 @@ export const consultarEstadoPorCedula = async ({ tipoId, numId } = {}) => {
     const isPaid =
       String(row.STSCOT || "").trim().toUpperCase() === "EMI" ||
       isReceiptPaid(row.STSREC);
-    const estatus = isPaid ? "PAG" : "PEP";
+    const isValPending =
+      !isPaid && String(row.STSPOL || "").trim().toUpperCase() === "VAL";
+    const estatus = isPaid ? "PAG" : isValPending ? "PRO" : "PEP";
     const numRecibo =
       row.NUMREC != null
         ? `${row.CODREC || codProd || "POL"}-${row.REC_CODOFIEMI || row.CODOFIEMI || "100101"}-${row.NUMREC}`
@@ -204,6 +207,21 @@ export const verificarPago = async ({ codEmi, numid } = {}) => {
       estatusLabel: STATUS_LABELS.PAG,
       mensaje:
         "Tu pago ya fue confirmado. Revisa tu correo electrónico donde te enviamos tu usuario y clave para gestionar tu póliza.",
+    };
+  }
+
+  if (
+    String(policy.STSPOL || "").trim().toUpperCase() === "VAL" &&
+    !isReceiptPaid(policy.STSREC)
+  ) {
+    return {
+      codEmi: idNum,
+      estado: "PENDIENTE",
+      pagado: false,
+      estatus: "PRO",
+      estatusLabel: STATUS_LABELS.PRO,
+      mensaje:
+        "Tu solicitud se encuentra en proceso. La cotización será válida por 15 días.",
     };
   }
 
