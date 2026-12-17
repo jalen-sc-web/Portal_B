@@ -8,12 +8,14 @@ vi.mock('../../src/db/Portal.js', () => ({
     saveQuote: vi.fn(),
     saveFuneralQuote: vi.fn(),
     getQuoteById: vi.fn(),
-    getFuneralQuoteById: vi.fn()
+    getFuneralQuoteById: vi.fn(),
+    emitPolicy: vi.fn(),
+    updateQuoteIdepol: vi.fn()
   }
 }));
 
 import Portal from '../../src/db/Portal.js';
-import { getOwnerDetails, getFuneralRateDetails } from '../../src/services/portalService.js';
+import { getOwnerDetails, getFuneralRateDetails, emitPolicyDetails } from '../../src/services/portalService.js';
 
 describe('PortalService - Consulta de Titulares y Clientes Acsel', () => {
   beforeEach(() => {
@@ -231,5 +233,61 @@ describe('PortalService - Consulta de Titulares y Clientes Acsel', () => {
         ]
       })
     ).rejects.toThrow('máximo de 6 asegurados');
+  });
+
+  test('[S008-PORT] emitPolicyDetails debe persistir IDEPOL en COTIZACIONES cuando emitPolicy retorna idepol', async () => {
+    Portal.emitPolicy.mockResolvedValue({
+      data: {
+        idepol: 9001,
+        numfinanc: null,
+        numpolFull: '1007-100101-123'
+      }
+    });
+    Portal.updateQuoteIdepol.mockResolvedValue({ success: true });
+
+    const res = await emitPolicyDetails({
+      codCoti: 55,
+      asegurados: [{ nroase: 1, numid: '12345678' }],
+      coberturas: [{ codcobert: 'BASIC', sumaaseg: 1000, prima: 50 }]
+    });
+
+    expect(Portal.updateQuoteIdepol).toHaveBeenCalledWith(55, 9001);
+    expect(res).toMatchObject({
+      success: true,
+      data: {
+        codCoti: 55,
+        idepol: 9001,
+        numfinanc: null,
+        numpolFull: '1007-100101-123'
+      }
+    });
+  });
+
+  test('[S009-PORT] emitPolicyDetails no debe llamar updateQuoteIdepol si idepol es null o emitPolicy falla', async () => {
+    Portal.emitPolicy.mockResolvedValueOnce({
+      data: { idepol: null, numfinanc: null, numpolFull: null }
+    });
+
+    const res = await emitPolicyDetails({
+      codCoti: 56,
+      asegurados: [{ nroase: 1, numid: '12345678' }],
+      coberturas: [{ codcobert: 'BASIC', sumaaseg: 1000, prima: 50 }]
+    });
+
+    expect(res.data.idepol).toBeNull();
+    expect(Portal.updateQuoteIdepol).not.toHaveBeenCalled();
+
+    Portal.emitPolicy.mockResolvedValueOnce({
+      error: 'Error al emitir en Acsel'
+    });
+
+    await expect(
+      emitPolicyDetails({
+        codCoti: 57,
+        asegurados: [{ nroase: 1, numid: '12345678' }],
+        coberturas: [{ codcobert: 'BASIC', sumaaseg: 1000, prima: 50 }]
+      })
+    ).rejects.toMatchObject({ statusCode: 500, isOperational: true });
+    expect(Portal.updateQuoteIdepol).not.toHaveBeenCalled();
   });
 });

@@ -904,6 +904,10 @@ export const emitPolicyDetails = async (payload) => {
     throw error;
   }
 
+  if (result.data?.idepol != null) {
+    await Portal.updateQuoteIdepol(Number(codCoti), result.data.idepol);
+  }
+
   return {
     success: true,
     data: {
