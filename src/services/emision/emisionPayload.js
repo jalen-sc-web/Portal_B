@@ -239,13 +239,6 @@ export const buildEmissionPayload = (body = {}, quoteData = {}, product = {}) =>
   };
 
   return {
-    titular: {
-      tipoId,
-      numId,
-      nombreCompleto: `${nombres} ${apellidos}`.trim().toUpperCase(),
-      email,
-      telefono: telefonoTitular,
-    },
     payloadCore,
   };
 };

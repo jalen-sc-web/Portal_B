@@ -67,7 +67,7 @@ export const provisionForEmission = async (emisionRow) => {
       logger.info(
         "Usuario detectado tras verificación concurrente; se evita duplicación",
         "AccountProvisioner.provisionForEmission",
-        { codEmi: emisionRow?.CODEMI, username: cleanCedula },
+        { codCoti: emisionRow?.CODCOTI, username: cleanCedula },
       );
       const mailRes = await emisionMailer.sendPaymentConfirmedExistingUserEmail({
         to: emisionRow.EMAIL,
@@ -91,7 +91,7 @@ export const provisionForEmission = async (emisionRow) => {
       logger.warn(
         "Conflicto de unicidad al crear usuario para emisión",
         "AccountProvisioner.provisionForEmission",
-        { codEmi: emisionRow?.CODEMI, username: cleanCedula, error: serializeError(err) },
+        { codCoti: emisionRow?.CODCOTI, username: cleanCedula, error: serializeError(err) },
       );
       return {
         indUsuario: "C",
@@ -105,7 +105,7 @@ export const provisionForEmission = async (emisionRow) => {
     logger.error(
       "Error inesperado al crear usuario desde emisión",
       "AccountProvisioner.provisionForEmission",
-      { codEmi: emisionRow?.CODEMI, username: cleanCedula, error: serializeError(err) },
+      { codCoti: emisionRow?.CODCOTI, username: cleanCedula, error: serializeError(err) },
     );
     throw err;
   }

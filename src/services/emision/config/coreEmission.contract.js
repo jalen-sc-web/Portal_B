@@ -62,7 +62,7 @@ export const buildBinds = (payloadJson) => ({
 
 /**
  * Normaliza los binds de salida del core y datos enriquecidos de CONSSEG.POLIZA / CONSSEG.RECIBO
- * hacia la estructura interna de EMISION_WEB.
+ * hacia la estructura interna de emisión.
  */
 export const mapOutBinds = (outBinds = {}, polizaRow = null, payloadCore = {}, reciboRow = null) => {
   const idepol = outBinds.nidepol ?? polizaRow?.IDEPOL ?? null;

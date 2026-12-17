@@ -1,19 +1,16 @@
 import Auth from "../../db/Auth.js";
-import EmisionDB from "../../db/Emision.js";
 import PortalDB from "../../db/Portal.js";
 import coreEmissionAdapter from "./coreEmissionAdapter.js";
 import emisionCronService from "./emisionCronService.js";
 import { buildEmissionPayload, cleanDigits } from "./emisionPayload.js";
 import paymentVerifier from "./paymentVerifier.js";
-import { SIMULATION_OPTIONS } from "./config/paymentVerification.config.js";
+import { isReceiptPaid } from "./config/paymentVerification.config.js";
 import { PRODUCTS, resolveProduct } from "./productRegistry.js";
-import { logger } from "../../utils/logger.js";
 
 const STATUS_LABELS = {
-  PRO: "En proceso",
   PEP: "Pendiente de pago",
+  PRO: "En proceso",
   PAG: "Pagado",
-  ERR: "Con error",
 };
 
 const opError = (message, statusCode = 400) => {
@@ -35,41 +32,10 @@ export const buildPasarelaUrl = ({ numRecibo, montoRecibo, referencia, codEmi })
     .replaceAll("{codEmi}", encodeURIComponent(codEmi != null ? String(codEmi) : ""));
 };
 
-const formatEmissionSummary = (row, { reutilizada = false } = {}) => {
-  const codProd = String(row.CODPROD || "");
-  const producto = PRODUCTS[codProd]?.label || codProd;
-  const referencia = `${codProd}-${row.CODCOTI}`;
-  const estatus = String(row.STSEMI || "PEP");
-
-  return {
-    codEmi: row.CODEMI,
-    codCoti: row.CODCOTI,
-    codCotiRef: referencia,
-    codProd,
-    producto,
-    estatus,
-    estatusLabel: STATUS_LABELS[estatus] || estatus,
-    numRecibo: row.NUMRECIBO || null,
-    montoRecibo: row.MONTO_RECIBO ?? null,
-    moneda: row.MONEDA || "USD",
-    pagoUrl: buildPasarelaUrl({
-      numRecibo: row.NUMRECIBO,
-      montoRecibo: row.MONTO_RECIBO,
-      referencia,
-      codEmi: row.CODEMI,
-    }),
-    modoEmision: coreEmissionAdapter.getEmissionMode(),
-    reutilizada,
-  };
-};
-
 export const getPublicConfig = () => {
   const emisionMode = coreEmissionAdapter.getEmissionMode();
-  const paymentVerifyMode = paymentVerifier.getPaymentVerifyMode();
   return {
     emisionMode,
-    paymentVerifyMode,
-    simulaciones: paymentVerifyMode === "SIMULATED" ? SIMULATION_OPTIONS : [],
     pasarelaConfigurada: Boolean(process.env.PAGO_PASARELA_URL?.trim()),
   };
 };
@@ -140,39 +106,62 @@ export const consultarEstadoPorCedula = async ({ tipoId, numId } = {}) => {
     throw opError("Debe ingresar un número de documento válido (6 a 15 dígitos).", 400);
   }
 
-  const res = await EmisionDB.findByDocument({ tipoId, numId: cleanNum });
+  const res = await PortalDB.getEmittedQuotesByDocument({ tipoId, numId: cleanNum });
   if (res?.error) {
     throw opError(res.error, 500);
   }
 
   // Privacidad estricta: en endpoint público solo se expone el estatus y referencia mínima
   return (res?.data || []).map((row) => {
+    const codCoti = row.CODCOTI;
     const codProd = String(row.CODPROD || "");
-    const estatus = String(row.STSEMI || "PEP");
-    const referencia = `${codProd}-${row.CODCOTI}`;
+    const referencia = row.CODCOTI_REF || `${codProd}-${codCoti}`;
+    const isPaid =
+      String(row.STSCOT || "").trim().toUpperCase() === "EMI" ||
+      isReceiptPaid(row.STSREC);
+    const isValPending =
+      !isPaid && String(row.STSPOL || "").trim().toUpperCase() === "VAL";
+    const estatus = isPaid ? "PAG" : isValPending ? "PRO" : "PEP";
+    const numRecibo =
+      row.NUMREC != null
+        ? `${row.CODREC || codProd || "POL"}-${row.REC_CODOFIEMI || row.CODOFIEMI || "100101"}-${row.NUMREC}`
+        : row.NUMPOL != null
+          ? `${codProd || "POL"}-${row.CODOFIEMI || "100101"}-${row.NUMPOL}`
+          : row.IDEPOL != null
+            ? `POL-${row.IDEPOL}`
+            : null;
+    const rawMonto = row.MTOMONEDA ?? row.PRIMA ?? null;
+    const montoRecibo = rawMonto != null ? Number(rawMonto) : null;
+    const codMoneda = row.CODMONEDA;
+    const moneda = !codMoneda || codMoneda === "DL" ? "USD" : codMoneda;
+
     return {
-      codEmi: row.CODEMI,
+      codEmi: codCoti,
       codProd,
       producto: PRODUCTS[codProd]?.label || codProd,
       referencia,
       estatus,
       estatusLabel: STATUS_LABELS[estatus] || estatus,
+      numpol: row.NUMPOL ?? null,
+      numRecibo,
+      montoRecibo,
+      moneda,
       fecha: row.FECHACREA,
       puedeValidarPago: estatus === "PEP",
       pagoUrl:
         estatus === "PEP"
           ? buildPasarelaUrl({
-              numRecibo: row.NUMRECIBO,
-              montoRecibo: row.MONTO_RECIBO,
+              numRecibo,
+              montoRecibo,
               referencia,
-              codEmi: row.CODEMI,
+              codEmi: codCoti,
             })
           : null,
     };
   });
 };
 
-export const verificarPago = async ({ codEmi, numid, simulacion } = {}) => {
+export const verificarPago = async ({ codEmi, numid } = {}) => {
   const idNum = Number(codEmi);
   const cleanNum = cleanDigits(numid);
 
@@ -183,23 +172,33 @@ export const verificarPago = async ({ codEmi, numid, simulacion } = {}) => {
     throw opError("Debe proporcionar el número de documento del titular.", 400);
   }
 
-  const found = await EmisionDB.getById(idNum);
+  const found = await PortalDB.getEmittedQuoteByCodCoti(idNum);
   if (found?.error) {
     throw opError(found.error, 500);
   }
 
-  const row = found?.data;
-  if (!row || cleanDigits(row.NUMID) !== cleanNum) {
+  const quote = found?.data;
+  if (!quote || quote.IDEPOL == null) {
     throw opError(
       "No se encontró el registro de emisión para los datos suministrados.",
       404,
     );
   }
 
-  if (row.STSEMI === "PAG") {
-    if (row.IND_USUARIO === "N" && process.env.EMISION_CRON_TRIGGER_ON_PAY !== "false") {
-      emisionCronService.triggerProvisioningAsync();
-    }
+  const policyRes = await PortalDB.getPolicyReceiptInfoByIdepol(quote.IDEPOL);
+  if (policyRes?.error) {
+    throw opError(policyRes.error, 500);
+  }
+
+  const policy = policyRes?.data;
+  if (!policy || cleanDigits(policy.NUMID) !== cleanNum) {
+    throw opError(
+      "No se encontró el registro de emisión para los datos suministrados.",
+      404,
+    );
+  }
+
+  if (String(quote.STSCOT || "").trim().toUpperCase() === "EMI") {
     return {
       codEmi: idNum,
       estado: "PAGADO",
@@ -211,14 +210,29 @@ export const verificarPago = async ({ codEmi, numid, simulacion } = {}) => {
     };
   }
 
-  const verifyRes = await paymentVerifier.verifyPayment({
-    emision: row,
-    simulacion,
-  });
+  if (
+    String(policy.STSPOL || "").trim().toUpperCase() === "VAL" &&
+    !isReceiptPaid(policy.STSREC)
+  ) {
+    return {
+      codEmi: idNum,
+      estado: "PENDIENTE",
+      pagado: false,
+      estatus: "PRO",
+      estatusLabel: STATUS_LABELS.PRO,
+      mensaje:
+        "Tu solicitud se encuentra en proceso. La cotización será válida por 15 días.",
+    };
+  }
 
-  await EmisionDB.registerVerification(idNum, {
-    resultado: verifyRes.estado,
-    pagado: verifyRes.pagado,
+  const verifyRes = await paymentVerifier.verifyPayment({
+    emision: {
+      CODEMI: idNum,
+      CODCOTI: idNum,
+      IDEPOL: quote.IDEPOL,
+      NUMRECIBO: policy.NUMREC ?? null,
+      NUMID: cleanNum,
+    },
   });
 
   if (verifyRes.pagado && process.env.EMISION_CRON_TRIGGER_ON_PAY !== "false") {
@@ -229,8 +243,8 @@ export const verificarPago = async ({ codEmi, numid, simulacion } = {}) => {
     codEmi: idNum,
     estado: verifyRes.estado,
     pagado: verifyRes.pagado,
-    estatus: verifyRes.pagado ? "PAG" : row.STSEMI,
-    estatusLabel: verifyRes.pagado ? STATUS_LABELS.PAG : STATUS_LABELS[row.STSEMI] || row.STSEMI,
+    estatus: verifyRes.pagado ? "PAG" : "PEP",
+    estatusLabel: verifyRes.pagado ? STATUS_LABELS.PAG : STATUS_LABELS.PEP,
     mensaje: verifyRes.mensaje,
   };
 };

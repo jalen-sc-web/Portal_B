@@ -1939,6 +1939,248 @@ const updateQuoteIdepol = async (codCoti, idepol) => {
   }
 };
 
+/**
+ * Consulta una cotización emitida (con IDEPOL asignado) por su CODCOTI.
+ */
+const getEmittedQuoteByCodCoti = async (codCoti) => {
+  let portalConn;
+  try {
+    portalConn = await getPortalConnection();
+    const sql = `
+      SELECT CODCOTI, CODCOTI_REF, CODPROD, NOMBRE_ASEG, EMAIL, PRIMA, CODOFIEMI, STSCOT, FECHACREA, IDEPOL
+      FROM ${portalTable("COTIZACIONES")}
+      WHERE CODCOTI = :codCoti
+        AND IDEPOL IS NOT NULL
+    `;
+    const result = await portalConn.execute(
+      sql,
+      { codCoti: Number(codCoti) },
+      { outFormat: oracledb.OUT_FORMAT_OBJECT },
+    );
+    return { data: result.rows?.[0] || null };
+  } catch (err) {
+    logger.error(
+      "Error en base de datos al consultar la emisión",
+      "PortalDB.getEmittedQuoteByCodCoti",
+      { codCoti, error: serializeError(err) },
+    );
+    return {
+      success: false,
+      error: "Error en base de datos al consultar la emisión.",
+      rawError: err,
+    };
+  } finally {
+    if (portalConn) {
+      try {
+        await portalConn.close();
+      } catch (closeErr) {
+        logger.error(
+          "Error al cerrar conexión WebPortal en getEmittedQuoteByCodCoti",
+          "PortalDB.getEmittedQuoteByCodCoti",
+          { error: serializeError(closeErr) },
+        );
+      }
+    }
+  }
+};
+
+/**
+ * Consulta la póliza, titular y último recibo en CONSSEG por IDEPOL.
+ */
+const getPolicyReceiptInfoByIdepol = async (idepol) => {
+  let acselConn;
+  try {
+    acselConn = await getAcselConnection();
+    const sql = `
+      SELECT p.IDEPOL,
+             p.NUMPOL,
+             p.CODPROD,
+             p.CODOFIEMI,
+             p.CODMONEDA,
+             p.STSPOL,
+             cl.TIPOID,
+             cl.NUMID,
+             r.IDEREC,
+             r.CODREC,
+             r.NUMREC,
+             r.CODOFIEMI AS REC_CODOFIEMI,
+             r.MTOMONEDA,
+             r.STSREC,
+             r.FECSTS
+      FROM ${acselTable("POLIZA")} p
+      JOIN ${acselTable("CLIENTE")} cl
+        ON cl.CODCLI = p.CODCLI
+      LEFT JOIN ${acselTable("RECIBO")} r
+        ON r.IDEPOL = p.IDEPOL
+      WHERE p.IDEPOL = :idepol
+      ORDER BY r.IDEREC DESC NULLS LAST
+      FETCH FIRST 1 ROWS ONLY
+    `;
+    const result = await acselConn.execute(
+      sql,
+      { idepol: Number(idepol) },
+      { outFormat: oracledb.OUT_FORMAT_OBJECT },
+    );
+    return { data: result.rows?.[0] || null };
+  } catch (err) {
+    logger.error(
+      "Error en base de datos al consultar la póliza y recibo",
+      "PortalDB.getPolicyReceiptInfoByIdepol",
+      { idepol, error: serializeError(err) },
+    );
+    return {
+      success: false,
+      error: "Error en base de datos al consultar la póliza y recibo.",
+      rawError: err,
+    };
+  } finally {
+    if (acselConn) {
+      try {
+        await acselConn.close();
+      } catch (closeErr) {
+        logger.error(
+          "Error al cerrar conexión Acsel en getPolicyReceiptInfoByIdepol",
+          "PortalDB.getPolicyReceiptInfoByIdepol",
+          { error: serializeError(closeErr) },
+        );
+      }
+    }
+  }
+};
+
+/**
+ * Consulta emisiones por documento cruzando CONSSEG (POLIZA/CLIENTE/RECIBO) con WEBPORTAL.COTIZACIONES.
+ */
+const getEmittedQuotesByDocument = async ({ tipoId, numId }) => {
+  let acselConn;
+  let portalConn;
+  try {
+    const cleanNum = String(numId || "").replace(/\D/g, "");
+    const cleanTipo = tipoId ? String(tipoId).trim().toUpperCase() : null;
+
+    acselConn = await getAcselConnection();
+    const acselSql = `
+      SELECT p.IDEPOL,
+             p.NUMPOL,
+             p.CODPROD,
+             p.CODOFIEMI,
+             p.CODMONEDA,
+             p.STSPOL,
+             cl.TIPOID,
+             cl.NUMID,
+             r.IDEREC,
+             r.CODREC,
+             r.NUMREC,
+             r.CODOFIEMI AS REC_CODOFIEMI,
+             r.MTOMONEDA,
+             r.STSREC,
+             r.FECSTS
+      FROM ${acselTable("POLIZA")} p
+      JOIN ${acselTable("CLIENTE")} cl
+        ON cl.CODCLI = p.CODCLI
+      LEFT JOIN (
+        SELECT IDEREC, IDEPOL, CODREC, NUMREC, CODOFIEMI, MTOMONEDA, STSREC, FECSTS,
+               ROW_NUMBER() OVER (PARTITION BY IDEPOL ORDER BY IDEREC DESC) AS RN
+        FROM ${acselTable("RECIBO")}
+      ) r
+        ON r.IDEPOL = p.IDEPOL
+       AND r.RN = 1
+      WHERE cl.NUMID = :numId
+        ${cleanTipo ? "AND cl.TIPOID = :tipoId" : ""}
+      ORDER BY p.IDEPOL DESC
+      FETCH FIRST 100 ROWS ONLY
+    `;
+    const acselBinds = cleanTipo
+      ? { numId: cleanNum, tipoId: cleanTipo }
+      : { numId: cleanNum };
+    const policyRes = await acselConn.execute(acselSql, acselBinds, {
+      outFormat: oracledb.OUT_FORMAT_OBJECT,
+    });
+
+    const policyRows = policyRes.rows || [];
+    if (policyRows.length === 0) {
+      return { data: [] };
+    }
+
+    const uniqueIdepols = [
+      ...new Set(
+        policyRows
+          .map((p) => Number(p.IDEPOL))
+          .filter((id) => Number.isFinite(id) && id > 0),
+      ),
+    ];
+    if (uniqueIdepols.length === 0) {
+      return { data: [] };
+    }
+
+    const portalBinds = {};
+    const placeholders = uniqueIdepols
+      .map((id, idx) => {
+        const key = `id${idx}`;
+        portalBinds[key] = id;
+        return `:${key}`;
+      })
+      .join(", ");
+
+    portalConn = await getPortalConnection();
+    const quotesSql = `
+      SELECT CODCOTI, CODCOTI_REF, CODPROD, CODOFIEMI, PRIMA, STSCOT, FECHACREA, IDEPOL
+      FROM ${portalTable("COTIZACIONES")}
+      WHERE IDEPOL IN (${placeholders})
+      ORDER BY FECHACREA DESC, CODCOTI DESC
+      FETCH FIRST 20 ROWS ONLY
+    `;
+    const quotesRes = await portalConn.execute(quotesSql, portalBinds, {
+      outFormat: oracledb.OUT_FORMAT_OBJECT,
+    });
+
+    const policyByIdepol = new Map(
+      policyRows.map((p) => [Number(p.IDEPOL), p]),
+    );
+
+    return {
+      data: (quotesRes.rows || []).map((q) => ({
+        ...(policyByIdepol.get(Number(q.IDEPOL)) || {}),
+        ...q,
+      })),
+    };
+  } catch (err) {
+    logger.error(
+      "Error en base de datos al consultar emisiones por documento",
+      "PortalDB.getEmittedQuotesByDocument",
+      { tipoId, numId, error: serializeError(err) },
+    );
+    return {
+      success: false,
+      error: "Error en base de datos al consultar emisiones por documento.",
+      rawError: err,
+    };
+  } finally {
+    if (acselConn) {
+      try {
+        await acselConn.close();
+      } catch (closeErr) {
+        logger.error(
+          "Error al cerrar conexión Acsel en getEmittedQuotesByDocument",
+          "PortalDB.getEmittedQuotesByDocument",
+          { error: serializeError(closeErr) },
+        );
+      }
+    }
+    if (portalConn) {
+      try {
+        await portalConn.close();
+      } catch (closeErr) {
+        logger.error(
+          "Error al cerrar conexión WebPortal en getEmittedQuotesByDocument",
+          "PortalDB.getEmittedQuotesByDocument",
+          { error: serializeError(closeErr) },
+        );
+      }
+    }
+  }
+};
+
 export default {
   getOwner,
   getRolesByCedula,
@@ -1950,4 +2192,7 @@ export default {
   saveFuneralQuote,
   getFuneralQuoteById,
   updateQuoteIdepol,
+  getEmittedQuoteByCodCoti,
+  getPolicyReceiptInfoByIdepol,
+  getEmittedQuotesByDocument,
 };
