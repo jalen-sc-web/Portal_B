@@ -1,31 +1,10 @@
 import oracledb from "oracledb";
-import { getAcselConnection } from "../../config/database.js";
+import { acselTable, getAcselConnection } from "../../config/database.js";
 import { logger, serializeError } from "../../utils/logger.js";
 import {
   PAYMENT_STATES,
-  getPaymentVerificationConfig,
+  isReceiptPaid,
 } from "./config/paymentVerification.config.js";
-
-const sleep = (ms) =>
-  ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
-
-export const getPaymentVerifyMode = () =>
-  String(process.env.PAGO_VERIFY_MODE || "SIMULATED").trim().toUpperCase();
-
-const VALID_STATES = new Set(Object.values(PAYMENT_STATES));
-
-const SIMULATED_MESSAGES = {
-  [PAYMENT_STATES.PAGADO]:
-    "Pago confirmado (simulación). Revisa tu correo electrónico donde te enviamos tu usuario y clave para gestionar tu póliza.",
-  [PAYMENT_STATES.PENDIENTE]:
-    "El recibo aún se encuentra pendiente de pago (simulación).",
-  [PAYMENT_STATES.NO_ENCONTRADO]:
-    "No se encontró un recibo registrado para esta solicitud (simulación).",
-  [PAYMENT_STATES.ERROR]:
-    "Ocurrió un error al consultar el estado del pago (simulación).",
-  [PAYMENT_STATES.TIMEOUT]:
-    "La consulta de pago superó el tiempo máximo de espera (simulación).",
-};
 
 const isTimeoutError = (err) => {
   const code = String(err?.code || "");
@@ -38,65 +17,40 @@ const isTimeoutError = (err) => {
   );
 };
 
-export const verifyPayment = async ({ emision, simulacion } = {}) => {
-  const mode = getPaymentVerifyMode();
-
-  if (mode === "SIMULATED") {
-    const delayMs =
-      process.env.NODE_ENV === "test"
-        ? 0
-        : Number(process.env.PAGO_SIMULATED_DELAY_MS ?? 700);
-    await sleep(delayMs);
-
-    const requested = String(simulacion || "").trim().toUpperCase();
-    const estado = VALID_STATES.has(requested)
-      ? requested
-      : PAYMENT_STATES.PENDIENTE;
-
-    logger.info("Verificación de pago ejecutada en modo SIMULATED", "PaymentVerifier.verify", {
-      codEmi: emision?.CODEMI ?? null,
-      estado,
-    });
-
+export const verifyPayment = async ({ emision } = {}) => {
+  if (emision?.IDEPOL == null) {
     return {
-      estado,
-      pagado: estado === PAYMENT_STATES.PAGADO,
-      mensaje: SIMULATED_MESSAGES[estado],
-      modo: "SIMULATED",
-    };
-  }
-
-  // En modo ORACLE se ignora completamente el parámetro `simulacion`
-  const config = getPaymentVerificationConfig();
-  if (!config.isConfigured || !config.sqlTemplate) {
-    logger.warn(
-      "Verificación de pago ORACLE invocada sin tabla/columna configurada",
-      "PaymentVerifier.verify",
-      { codEmi: emision?.CODEMI ?? null },
-    );
-    return {
-      estado: PAYMENT_STATES.ERROR,
+      estado: PAYMENT_STATES.NO_ENCONTRADO,
       pagado: false,
-      mensaje:
-        "La verificación automática de pagos en CONSSEG aún está pendiente de configuración.",
-      modo: "ORACLE",
+      mensaje: "No encontramos el recibo asociado a esta emisión en el sistema.",
     };
   }
 
   let connection;
   try {
     connection = await getAcselConnection();
-    connection.callTimeout = Number(process.env.PAGO_VERIFY_TIMEOUT_MS || 8000);
+    try {
+      connection.callTimeout = Number(process.env.PAGO_VERIFY_TIMEOUT_MS || 8000);
+    } catch {
+      // Oracle Client < 18.1 (ej. 12.2) no soporta connection.callTimeout (DPI-1050)
+    }
 
-    const result = await connection.execute(
-      config.sqlTemplate,
-      {
-        idepol: emision?.IDEPOL ?? null,
-        numrecibo: emision?.NUMRECIBO ?? null,
-        numid: emision?.NUMID ?? null,
-      },
-      { outFormat: oracledb.OUT_FORMAT_OBJECT },
-    );
+    const hasNumRecibo = emision.NUMRECIBO != null && emision.NUMRECIBO !== "";
+    const binds = hasNumRecibo
+      ? { idepol: emision.IDEPOL, numrecibo: emision.NUMRECIBO }
+      : { idepol: emision.IDEPOL };
+    const sql = `
+      SELECT r.STSREC AS ESTATUS_RECIBO, r.NUMREC AS NUMRECIBO
+        FROM ${acselTable("RECIBO")} r
+       WHERE r.IDEPOL = :idepol
+         ${hasNumRecibo ? "AND r.NUMREC = :numrecibo" : ""}
+       ORDER BY r.IDEREC DESC
+       FETCH FIRST 1 ROWS ONLY
+    `;
+
+    const result = await connection.execute(sql, binds, {
+      outFormat: oracledb.OUT_FORMAT_OBJECT,
+    });
 
     const row = result.rows?.[0];
     if (!row) {
@@ -104,23 +58,16 @@ export const verifyPayment = async ({ emision, simulacion } = {}) => {
         estado: PAYMENT_STATES.NO_ENCONTRADO,
         pagado: false,
         mensaje: "No encontramos el recibo asociado a esta emisión en el sistema.",
-        modo: "ORACLE",
       };
     }
 
-    const rawStatus = String(
-      row[config.statusColumn] ?? row.ESTATUS_RECIBO ?? row.STSREC ?? "",
-    )
-      .trim()
-      .toUpperCase();
-
-    if (config.paidStatusValues.includes(rawStatus)) {
+    const rawStatus = row.ESTATUS_RECIBO ?? row.STSREC ?? "";
+    if (isReceiptPaid(rawStatus)) {
       return {
         estado: PAYMENT_STATES.PAGADO,
         pagado: true,
         mensaje:
           "Pago confirmado. Revisa tu correo electrónico donde te enviamos tu usuario y clave para gestionar tu póliza.",
-        modo: "ORACLE",
       };
     }
 
@@ -128,7 +75,6 @@ export const verifyPayment = async ({ emision, simulacion } = {}) => {
       estado: PAYMENT_STATES.PENDIENTE,
       pagado: false,
       mensaje: "Tu recibo aún aparece como pendiente de pago.",
-      modo: "ORACLE",
     };
   } catch (err) {
     logger.error("Error consultando estado de pago en ORACLE", "PaymentVerifier.verify", {
@@ -141,7 +87,6 @@ export const verifyPayment = async ({ emision, simulacion } = {}) => {
         estado: PAYMENT_STATES.TIMEOUT,
         pagado: false,
         mensaje: "Tiempo de espera agotado al verificar el pago. Intenta nuevamente.",
-        modo: "ORACLE",
       };
     }
 
@@ -149,7 +94,6 @@ export const verifyPayment = async ({ emision, simulacion } = {}) => {
       estado: PAYMENT_STATES.ERROR,
       pagado: false,
       mensaje: "Ocurrió un error al consultar el estado del pago. Intenta nuevamente.",
-      modo: "ORACLE",
     };
   } finally {
     if (connection) {
@@ -165,6 +109,5 @@ export const verifyPayment = async ({ emision, simulacion } = {}) => {
 };
 
 export default {
-  getPaymentVerifyMode,
   verifyPayment,
 };

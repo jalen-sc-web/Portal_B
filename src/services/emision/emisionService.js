@@ -4,10 +4,7 @@ import coreEmissionAdapter from "./coreEmissionAdapter.js";
 import emisionCronService from "./emisionCronService.js";
 import { buildEmissionPayload, cleanDigits } from "./emisionPayload.js";
 import paymentVerifier from "./paymentVerifier.js";
-import {
-  SIMULATION_OPTIONS,
-  getPaymentVerificationConfig,
-} from "./config/paymentVerification.config.js";
+import { isReceiptPaid } from "./config/paymentVerification.config.js";
 import { PRODUCTS, resolveProduct } from "./productRegistry.js";
 
 const STATUS_LABELS = {
@@ -36,11 +33,8 @@ export const buildPasarelaUrl = ({ numRecibo, montoRecibo, referencia, codEmi })
 
 export const getPublicConfig = () => {
   const emisionMode = coreEmissionAdapter.getEmissionMode();
-  const paymentVerifyMode = paymentVerifier.getPaymentVerifyMode();
   return {
     emisionMode,
-    paymentVerifyMode,
-    simulaciones: paymentVerifyMode === "SIMULATED" ? SIMULATION_OPTIONS : [],
     pasarelaConfigurada: Boolean(process.env.PAGO_PASARELA_URL?.trim()),
   };
 };
@@ -116,17 +110,14 @@ export const consultarEstadoPorCedula = async ({ tipoId, numId } = {}) => {
     throw opError(res.error, 500);
   }
 
-  const { paidStatusValues } = getPaymentVerificationConfig();
-
   // Privacidad estricta: en endpoint público solo se expone el estatus y referencia mínima
   return (res?.data || []).map((row) => {
     const codCoti = row.CODCOTI;
     const codProd = String(row.CODPROD || "");
     const referencia = row.CODCOTI_REF || `${codProd}-${codCoti}`;
-    const stsRec = String(row.STSREC || "").trim().toUpperCase();
     const isPaid =
       String(row.STSCOT || "").trim().toUpperCase() === "EMI" ||
-      (stsRec !== "" && paidStatusValues.includes(stsRec));
+      isReceiptPaid(row.STSREC);
     const estatus = isPaid ? "PAG" : "PEP";
     const numRecibo =
       row.NUMREC != null
@@ -160,7 +151,7 @@ export const consultarEstadoPorCedula = async ({ tipoId, numId } = {}) => {
   });
 };
 
-export const verificarPago = async ({ codEmi, numid, simulacion } = {}) => {
+export const verificarPago = async ({ codEmi, numid } = {}) => {
   const idNum = Number(codEmi);
   const cleanNum = cleanDigits(numid);
 
@@ -217,7 +208,6 @@ export const verificarPago = async ({ codEmi, numid, simulacion } = {}) => {
       NUMRECIBO: policy.NUMREC ?? null,
       NUMID: cleanNum,
     },
-    simulacion,
   });
 
   if (verifyRes.pagado && process.env.EMISION_CRON_TRIGGER_ON_PAY !== "false") {

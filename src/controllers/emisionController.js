@@ -50,12 +50,11 @@ export const getEstado = async (req, res, next) => {
 export const verificarPago = async (req, res, next) => {
   try {
     const { codEmi } = req.params;
-    const { numid, simulacion } = req.body || {};
+    const { numid } = req.body || {};
 
     const data = await emisionService.verificarPago({
       codEmi,
       numid,
-      simulacion,
     });
 
     return res.status(200).json({

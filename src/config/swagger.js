@@ -828,7 +828,7 @@ export const openApiSpec = {
         tags: ["Emisión y Pagos"],
         summary: "Obtener configuración pública de emisión y pagos",
         description:
-          "Indica el modo activo de emisión (MOCK | ORACLE), el modo de verificación de pagos (SIMULATED | ORACLE) y las opciones de simulación disponibles en entorno de pruebas.",
+          "Indica el modo activo de emisión (MOCK | ORACLE) y si la URL de pasarela de pago está configurada.",
         responses: {
           200: {
             description: "Configuración pública obtenida exitosamente.",
@@ -927,7 +927,7 @@ export const openApiSpec = {
         tags: ["Emisión y Pagos"],
         summary: "Validar el estado de pago de una emisión",
         description:
-          "Verifica el pago del recibo (en modo SIMULATED acepta el campo simulacion; en ORACLE lo ignora). Si se confirma PAGADO, dispara el aprovisionamiento asíncrono de usuario.",
+          "Verifica en Oracle (CONSSEG.RECIBO) si el recibo asociado a la emisión tiene estatus COB. Si se confirma PAGADO, dispara el aprovisionamiento asíncrono de usuario.",
         parameters: [
           {
             name: "codEmi",
@@ -946,11 +946,6 @@ export const openApiSpec = {
                 required: ["numid"],
                 properties: {
                   numid: { type: "string", example: "12345678" },
-                  simulacion: {
-                    type: "string",
-                    enum: ["PAGADO", "PENDIENTE", "NO_ENCONTRADO", "ERROR", "TIMEOUT"],
-                    example: "PAGADO",
-                  },
                 },
               },
             },

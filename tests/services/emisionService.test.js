@@ -31,7 +31,6 @@ vi.mock("../../src/services/emision/coreEmissionAdapter.js", () => ({
 
 vi.mock("../../src/services/emision/paymentVerifier.js", () => ({
   default: {
-    getPaymentVerifyMode: vi.fn().mockReturnValue("SIMULATED"),
     verifyPayment: vi.fn(),
   },
 }));
@@ -78,6 +77,18 @@ describe("EmisionService", () => {
     vi.clearAllMocks();
     delete process.env.PAGO_PASARELA_URL;
     delete process.env.EMISION_CRON_TRIGGER_ON_PAY;
+  });
+
+  test("getPublicConfig debe retornar solo emisionMode y pasarelaConfigurada sin modo simulación", () => {
+    process.env.PAGO_PASARELA_URL = "https://pasarela.example/pagar";
+    const config = emisionService.getPublicConfig();
+
+    expect(config).toEqual({
+      emisionMode: "MOCK",
+      pasarelaConfigurada: true,
+    });
+    expect(config).not.toHaveProperty("paymentVerifyMode");
+    expect(config).not.toHaveProperty("simulaciones");
   });
 
   test("emitir debe propagar el error del adapter del core sin actualizar IDEPOL", async () => {
@@ -145,6 +156,28 @@ describe("EmisionService", () => {
           IDEPOL: 5003,
           STSREC: "ACT",
         },
+        {
+          CODCOTI: 44,
+          CODCOTI_REF: "1007-44",
+          CODPROD: "1007",
+          CODOFIEMI: "100101",
+          PRIMA: 140,
+          STSCOT: "VAL",
+          FECHACREA: "2026-12-04T10:00:00Z",
+          IDEPOL: 5004,
+          STSREC: "PAG",
+        },
+        {
+          CODCOTI: 45,
+          CODCOTI_REF: "1007-45",
+          CODPROD: "1007",
+          CODOFIEMI: "100101",
+          PRIMA: 150,
+          STSCOT: "VAL",
+          FECHACREA: "2026-12-05T10:00:00Z",
+          IDEPOL: 5005,
+          STSREC: "COBRADO",
+        },
       ],
     });
 
@@ -157,7 +190,7 @@ describe("EmisionService", () => {
       tipoId: "V",
       numId: "19876543",
     });
-    expect(list).toHaveLength(3);
+    expect(list).toHaveLength(5);
     expect(list[0]).toMatchObject({
       codEmi: 41,
       codProd: "1010",
@@ -183,6 +216,18 @@ describe("EmisionService", () => {
       puedeValidarPago: false,
       pagoUrl: null,
     });
+    expect(list[3]).toMatchObject({
+      codEmi: 44,
+      estatus: "PEP",
+      estatusLabel: "Pendiente de pago",
+      puedeValidarPago: true,
+    });
+    expect(list[4]).toMatchObject({
+      codEmi: 45,
+      estatus: "PEP",
+      estatusLabel: "Pendiente de pago",
+      puedeValidarPago: true,
+    });
     expect(list[0]).not.toHaveProperty("email");
     expect(list[0]).not.toHaveProperty("EMAIL");
     expect(list[0]).not.toHaveProperty("telefono");
@@ -195,7 +240,7 @@ describe("EmisionService", () => {
     PortalDB.getEmittedQuoteByCodCoti.mockResolvedValue({ data: null });
 
     await expect(
-      emisionService.verificarPago({ codEmi: 7, numid: "19876543", simulacion: "PAGADO" }),
+      emisionService.verificarPago({ codEmi: 7, numid: "19876543" }),
     ).rejects.toMatchObject({ statusCode: 404, isOperational: true });
     expect(PortalDB.getPolicyReceiptInfoByIdepol).not.toHaveBeenCalled();
   });
@@ -206,7 +251,7 @@ describe("EmisionService", () => {
     });
 
     await expect(
-      emisionService.verificarPago({ codEmi: 7, numid: "19876543", simulacion: "PAGADO" }),
+      emisionService.verificarPago({ codEmi: 7, numid: "19876543" }),
     ).rejects.toMatchObject({ statusCode: 404, isOperational: true });
 
     PortalDB.getEmittedQuoteByCodCoti.mockResolvedValueOnce({
@@ -217,7 +262,7 @@ describe("EmisionService", () => {
     });
 
     await expect(
-      emisionService.verificarPago({ codEmi: 7, numid: "99999999", simulacion: "PAGADO" }),
+      emisionService.verificarPago({ codEmi: 7, numid: "99999999" }),
     ).rejects.toMatchObject({ statusCode: 404, isOperational: true });
   });
 
@@ -266,7 +311,6 @@ describe("EmisionService", () => {
     const res = await emisionService.verificarPago({
       codEmi: 7,
       numid: "19876543",
-      simulacion: "PAGADO",
     });
 
     expect(paymentVerifier.verifyPayment).toHaveBeenCalledWith({
@@ -277,7 +321,6 @@ describe("EmisionService", () => {
         NUMRECIBO: 999123,
         NUMID: "19876543",
       },
-      simulacion: "PAGADO",
     });
     expect(res.pagado).toBe(true);
     expect(res.estatus).toBe("PAG");
@@ -300,7 +343,6 @@ describe("EmisionService", () => {
     const res = await emisionService.verificarPago({
       codEmi: 7,
       numid: "19876543",
-      simulacion: "PENDIENTE",
     });
 
     expect(res).toMatchObject({
