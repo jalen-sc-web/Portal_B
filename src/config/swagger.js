@@ -841,7 +841,7 @@ export const openApiSpec = {
         tags: ["Emisión y Pagos"],
         summary: "Emitir póliza web a partir de una cotización",
         description:
-          "Genera la emisión (MOCK o ORACLE) a partir de una cotización existente en WEBPORTAL y retorna el recibo pendiente de pago junto con la URL de pasarela. Es idempotente por codCoti.",
+          "Genera la emisión (MOCK o ORACLE) a partir de una cotización existente en WEBPORTAL y retorna el recibo pendiente de pago junto con la URL de pasarela.",
         requestBody: {
           required: true,
           content: {
@@ -889,7 +889,6 @@ export const openApiSpec = {
         },
         responses: {
           201: { description: "Emisión registrada con recibo pendiente de pago." },
-          200: { description: "Se reutilizó una emisión activa previa para la cotización." },
           400: { description: "Datos de entrada inválidos o producto no habilitado." },
           404: { description: "Cotización no encontrada." },
           422: { description: "Rechazo de negocio desde el core (ORA-20xxx)." },
@@ -934,6 +933,7 @@ export const openApiSpec = {
             name: "codEmi",
             in: "path",
             required: true,
+            description: "Identificador de emisión (equivale a codCoti).",
             schema: { type: "number", example: 101 },
           },
         ],

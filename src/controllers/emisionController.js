@@ -16,12 +16,10 @@ export const getConfig = async (req, res, next) => {
 export const emitir = async (req, res, next) => {
   try {
     const data = await emisionService.emitir(req.body || {});
-    return res.status(data.reutilizada ? 200 : 201).json({
+    return res.status(201).json({
       status: true,
       data,
-      message: data.reutilizada
-        ? "Se recuperó la emisión activa asociada a esta cotización."
-        : "Emisión registrada con recibo pendiente de pago.",
+      message: "Emisión registrada con recibo pendiente de pago.",
     });
   } catch (error) {
     next(error);
