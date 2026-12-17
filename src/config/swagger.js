@@ -901,7 +901,7 @@ export const openApiSpec = {
         tags: ["Emisión y Pagos"],
         summary: "Consultar estatus público de emisiones por cédula",
         description:
-          "Consulta pública para la sección Reportar pago. Por privacidad expone únicamente estatus, producto, referencia y fecha (sin datos personales).",
+          "Consulta pública para la sección Reportar pago. Por privacidad expone únicamente estatus, producto, referencia, póliza/recibo, prima y fecha (sin datos personales).",
         parameters: [
           {
             name: "tipoid",

@@ -127,7 +127,10 @@ export const consultarEstadoPorCedula = async ({ tipoId, numId } = {}) => {
           : row.IDEPOL != null
             ? `POL-${row.IDEPOL}`
             : null;
-    const montoRecibo = row.MTOMONEDA ?? row.PRIMA ?? null;
+    const rawMonto = row.MTOMONEDA ?? row.PRIMA ?? null;
+    const montoRecibo = rawMonto != null ? Number(rawMonto) : null;
+    const codMoneda = row.CODMONEDA;
+    const moneda = !codMoneda || codMoneda === "DL" ? "USD" : codMoneda;
 
     return {
       codEmi: codCoti,
@@ -136,6 +139,10 @@ export const consultarEstadoPorCedula = async ({ tipoId, numId } = {}) => {
       referencia,
       estatus,
       estatusLabel: STATUS_LABELS[estatus] || estatus,
+      numpol: row.NUMPOL ?? null,
+      numRecibo,
+      montoRecibo,
+      moneda,
       fecha: row.FECHACREA,
       puedeValidarPago: estatus === "PEP",
       pagoUrl:

@@ -125,6 +125,7 @@ describe("EmisionService", () => {
           FECHACREA: "2026-12-01T10:00:00Z",
           IDEPOL: 5001,
           NUMPOL: 3001,
+          CODMONEDA: "DL",
           CODREC: "REC",
           REC_CODOFIEMI: "100101",
           NUMREC: 7788,
@@ -165,6 +166,7 @@ describe("EmisionService", () => {
           STSCOT: "VAL",
           FECHACREA: "2026-12-04T10:00:00Z",
           IDEPOL: 5004,
+          CODMONEDA: "BS",
           STSREC: "PAG",
         },
         {
@@ -198,6 +200,10 @@ describe("EmisionService", () => {
       referencia: "1010-41",
       estatus: "PEP",
       estatusLabel: "Pendiente de pago",
+      numpol: 3001,
+      numRecibo: "REC-100101-7788",
+      montoRecibo: 45,
+      moneda: "USD",
       puedeValidarPago: true,
       pagoUrl:
         "https://pasarela.example/pagar?recibo=REC-100101-7788&monto=45&ref=1010-41&emi=41",
@@ -206,6 +212,9 @@ describe("EmisionService", () => {
       codEmi: 42,
       estatus: "PAG",
       estatusLabel: "Pagado",
+      numRecibo: "POL-5002",
+      montoRecibo: 120,
+      moneda: "USD",
       puedeValidarPago: false,
       pagoUrl: null,
     });
@@ -220,6 +229,7 @@ describe("EmisionService", () => {
       codEmi: 44,
       estatus: "PEP",
       estatusLabel: "Pendiente de pago",
+      moneda: "BS",
       puedeValidarPago: true,
     });
     expect(list[4]).toMatchObject({
