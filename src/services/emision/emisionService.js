@@ -23,12 +23,41 @@ const opError = (message, statusCode = 400) => {
   return err;
 };
 
-export const buildPasarelaUrl = ({ numRecibo, montoRecibo, referencia, codEmi }) => {
+// export const buildPasarelaUrl = ({ numRecibo, montoRecibo, referencia, codEmi }) => {
+//   const template = process.env.PAGO_PASARELA_URL;
+//   if (!template || !String(template).trim()) {
+//     return null;
+//   }
+//   return String(template)
+//     .replaceAll("{numRecibo}", encodeURIComponent(numRecibo || ""))
+//     .replaceAll("{monto}", encodeURIComponent(montoRecibo != null ? String(montoRecibo) : ""))
+//     .replaceAll("{ref}", encodeURIComponent(referencia || ""))
+//     .replaceAll("{codEmi}", encodeURIComponent(codEmi != null ? String(codEmi) : ""));
+// };
+
+export const buildPasarelaUrl = ({
+  numRecibo,
+  montoRecibo,
+  referencia,
+  codEmi,
+  tipoid,
+  numid,
+} = {}) => {
   const template = process.env.PAGO_PASARELA_URL;
   if (!template || !String(template).trim()) {
     return null;
   }
+
+  const tipoClean = String(tipoid || "V")
+    .toUpperCase()
+    .replace(/[^A-Z]/g, "") || "V";
+  const numClean = String(numid || "").replace(/\D/g, "");
+  console.log(numid);
+  
+
   return String(template)
+    .replaceAll("{tipoid}", encodeURIComponent(tipoClean))
+    .replaceAll("{numid}", encodeURIComponent(numClean))
     .replaceAll("{numRecibo}", encodeURIComponent(numRecibo || ""))
     .replaceAll("{monto}", encodeURIComponent(montoRecibo != null ? String(montoRecibo) : ""))
     .replaceAll("{ref}", encodeURIComponent(referencia || ""))
@@ -107,6 +136,34 @@ export const emitir = async (body = {}) => {
     await PortalDB.updateQuoteIdepol(codCoti, coreRes.idepol);
   }
 
+  const titularDoc =
+    payloadCore?.titular ||
+    payloadCore?.tomador ||
+    payloadCore?.cliente ||
+    body?.titular ||
+    body;
+
+  const tipoid = String(
+    titularDoc?.tipoid ||
+      titularDoc?.tipoId ||
+      titularDoc?.documentType ||
+      body?.tipoid ||
+      body?.tipoId ||
+      "V",
+  )
+    .toUpperCase()
+    .replace(/[^A-Z]/g, "") || "V";
+
+  const numid = String(
+    titularDoc?.numid ||
+      titularDoc?.numId ||
+      titularDoc?.documentNumber ||
+      titularDoc?.cedula ||
+      body?.numid ||
+      body?.numId ||
+      "",
+  ).replace(/\D/g, "");
+
   const referencia = payloadCore.codCotiRef;
   return {
     codEmi,
@@ -128,12 +185,51 @@ export const emitir = async (body = {}) => {
       montoRecibo: coreRes.montoRecibo,
       referencia,
       codEmi,
+      tipoid,
+      numid,
     }),
     modoEmision: coreRes.modoEmision,
     reutilizada: false,
   };
 };
 
+// export const consultarEstadoPorCedula = async ({ tipoId, numId } = {}) => {
+//   const cleanNum = cleanDigits(numId);
+//   if (!cleanNum || cleanNum.length < 6 || cleanNum.length > 15) {
+//     throw opError("Debe ingresar un número de documento válido (6 a 15 dígitos).", 400);
+//   }
+
+//   const res = await EmisionDB.findByDocument({ tipoId, numId: cleanNum });
+//   if (res?.error) {
+//     throw opError(res.error, 500);
+//   }
+
+//   // Privacidad estricta: en endpoint público solo se expone el estatus y referencia mínima
+//   return (res?.data || []).map((row) => {
+//     const codProd = String(row.CODPROD || "");
+//     const estatus = String(row.STSEMI || "PEP");
+//     const referencia = `${codProd}-${row.CODCOTI}`;
+//     return {
+//       codEmi: row.CODEMI,
+//       codProd,
+//       producto: PRODUCTS[codProd]?.label || codProd,
+//       referencia,
+//       estatus,
+//       estatusLabel: STATUS_LABELS[estatus] || estatus,
+//       fecha: row.FECHACREA,
+//       puedeValidarPago: estatus === "PEP",
+//       pagoUrl:
+//         estatus === "PEP"
+//           ? buildPasarelaUrl({
+//               numRecibo: row.NUMRECIBO,
+//               montoRecibo: row.MONTO_RECIBO,
+//               referencia,
+//               codEmi: row.CODEMI,
+//             })
+//           : null,
+//     };
+//   });
+// };
 export const consultarEstadoPorCedula = async ({ tipoId, numId } = {}) => {
   const cleanNum = cleanDigits(numId);
   if (!cleanNum || cleanNum.length < 6 || cleanNum.length > 15) {
@@ -150,6 +246,9 @@ export const consultarEstadoPorCedula = async ({ tipoId, numId } = {}) => {
     const codProd = String(row.CODPROD || "");
     const estatus = String(row.STSEMI || "PEP");
     const referencia = `${codProd}-${row.CODCOTI}`;
+    const docTipo = String(row.TIPOID || tipoId || "V").toUpperCase();
+    const docNum = cleanDigits(row.NUMID || cleanNum);
+
     return {
       codEmi: row.CODEMI,
       codProd,
@@ -166,6 +265,8 @@ export const consultarEstadoPorCedula = async ({ tipoId, numId } = {}) => {
               montoRecibo: row.MONTO_RECIBO,
               referencia,
               codEmi: row.CODEMI,
+              tipoid: docTipo,
+              numid: docNum,
             })
           : null,
     };

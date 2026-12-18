@@ -904,13 +904,34 @@ export const emitPolicyDetails = async (payload) => {
     throw error;
   }
 
+  const data = result.data || {};
+  const idepol = data.idepol ?? null;
+  const numfinanc = data.numfinanc ?? null;
+  const numpolFull = data.numpolFull ?? null;
+  const numpolFinal = data.numpol ?? numpolFull ?? null;
+  const numpolArmado = data.numpolArmado ?? numpolFull ?? numpolFinal ?? null;
+  const ideopFinal = data.ideop ?? null;
+  const stspolFinal = data.stspol ?? null;
+  const activada =
+    typeof data.activada === "boolean"
+      ? data.activada
+      : Boolean(idepol != null && numpolFinal);
+  const enRevision =
+    typeof data.enRevision === "boolean" ? data.enRevision : !activada;
+
   return {
     success: true,
     data: {
       codCoti: Number(codCoti),
-      idepol: result.data?.idepol ?? null,
-      numfinanc: result.data?.numfinanc ?? null,
-      numpolFull: result.data?.numpolFull ?? null,
+      idepol: idepol !== null ? Number(idepol) : null,
+      numfinanc: numfinanc !== null ? Number(numfinanc) : null,
+      numpolFull,
+      numpol: numpolFinal,
+      numpolArmado,
+      ideop: ideopFinal,
+      stspol: stspolFinal,
+      activada,
+      enRevision,
     },
     message: result.message || "Póliza emitida exitosamente.",
   };

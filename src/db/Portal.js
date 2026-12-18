@@ -953,6 +953,11 @@ const getQuoteFromTables = async ({
 };
 
 const emitPolicy = async (payload) => {
+  const traceId = `EMIT-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+  const logTrace = (step, data) => {
+    console.log(`[${traceId}] [${step}]`, JSON.stringify(data, null, 2));
+  };
+
   const query = `
     BEGIN
       webportal.pr_portal.emitir_hcm(
@@ -1100,10 +1105,21 @@ const emitPolicy = async (payload) => {
 
   // --- CONSSEG (acselConnection) ---
   const selectIdeasegPorPolizaQuery = `
-    SELECT ideaseg
+    SELECT ideaseg, codcli, stsaseg, codparent, indasegtitular
     FROM consseg.asegurado
     WHERE idepol = :idepol
     ORDER BY ideaseg
+  `;
+
+  const checkEstadoPrePostQuery = `
+    SELECT
+      (SELECT stspol FROM consseg.poliza WHERE idepol = :idepol AND numren = 0) AS stspol,
+      (SELECT COUNT(*) FROM consseg.recibo WHERE idepol = :idepol) AS total_recibos,
+      (SELECT COUNT(*) FROM consseg.recibo WHERE idepol = :idepol AND stsrec != 'ANU') AS recibos_no_anu,
+      (SELECT COUNT(*) FROM consseg.control_tecnico_gen WHERE identificador IN (
+         SELECT TO_CHAR(ideaseg) FROM consseg.asegurado WHERE idepol = :idepol
+       )) AS cnt_ctrl_tec
+    FROM DUAL
   `;
 
   const mergeDeclSaludConssegQuery = `
@@ -1305,11 +1321,20 @@ const emitPolicy = async (payload) => {
   let portalConnection;
 
   try {
-    acselConnection = await getAcselConnection();
-
     const parsedPayload =
       typeof payload === "string" ? JSON.parse(payload) : payload;
     const jsonPayload = JSON.stringify(parsedPayload);
+
+    logTrace("0. PAYLOAD_RECIBIDO", {
+      cotizacion: parsedPayload?.cotizacion ?? null,
+      cntAsegurados: Array.isArray(parsedPayload?.asegurados)
+        ? parsedPayload.asegurados.length
+        : 0,
+      declaracionesSalud: parsedPayload?.declaracionesSalud ?? [],
+    });
+
+    acselConnection = await getAcselConnection();
+    logTrace("1. CONEXION_ACSEL_OK", { connected: true });
 
     const binds = {
       p_json: {
@@ -1341,6 +1366,12 @@ const emitPolicy = async (payload) => {
     const idepol = result.outBinds?.nidepol ?? null;
     const numfinanc = result.outBinds?.nnumfinanc ?? null;
     const numpolFull = result.outBinds?.vnumpol_full ?? null;
+
+    logTrace("2. EMITIR_HCM_RESULTADO", {
+      idepol,
+      numfinanc,
+      numpolFull,
+    });
 
     const codCoti = parsedPayload?.cotizacion?.codcoti ?? null;
     const codRamoCert = String(parsedPayload?.cotizacion?.codprod || "1007");
@@ -1476,6 +1507,13 @@ const emitPolicy = async (payload) => {
       }
     }
 
+    logTrace("3. FILAS_PARSEDAS_DESDE_PAYLOAD", {
+      codCoti,
+      filasDeclaracion,
+      filasDatosParticulares,
+      filasEnfermedades,
+    });
+
     // 1) Guardar primero en WEBPORTAL -> portalConnection
     if (
       idepol !== null &&
@@ -1488,7 +1526,7 @@ const emitPolicy = async (payload) => {
 
       if (filasDeclaracion.length > 0) {
         try {
-          await portalConnection.execute(
+          const resDecl = await portalConnection.execute(
             insertDeclSaludQuery,
             {
               codcoti: Number(codCoti),
@@ -1500,8 +1538,11 @@ const emitPolicy = async (payload) => {
             },
             { autoCommit: false },
           );
+          logTrace("4A. WEBPORTAL_INSERT_DECL_SALUD_OK", {
+            rowsAffected: resDecl.rowsAffected,
+          });
         } catch (err) {
-          console.error("[STEP: insertDeclSaludQuery]", {
+          console.error(`[${traceId}] [STEP: insertDeclSaludQuery]`, {
             codcoti: codCoti,
             filasDeclaracion,
             err,
@@ -1512,7 +1553,7 @@ const emitPolicy = async (payload) => {
 
       if (filasDatosParticulares.length > 0) {
         try {
-          await portalConnection.execute(
+          const resDp = await portalConnection.execute(
             insertDatPartQuery,
             {
               codcoti: Number(codCoti),
@@ -1524,8 +1565,11 @@ const emitPolicy = async (payload) => {
             },
             { autoCommit: false },
           );
+          logTrace("4B. WEBPORTAL_INSERT_DAT_PART_OK", {
+            rowsAffected: resDp.rowsAffected,
+          });
         } catch (err) {
-          console.error("[STEP: insertDatPartQuery]", {
+          console.error(`[${traceId}] [STEP: insertDatPartQuery]`, {
             codcoti: codCoti,
             filasDatosParticulares,
             err,
@@ -1536,7 +1580,7 @@ const emitPolicy = async (payload) => {
 
       if (filasEnfermedades.length > 0) {
         try {
-          await portalConnection.execute(
+          const resEnf = await portalConnection.execute(
             insertEnfermedadesQuery,
             {
               codcoti: Number(codCoti),
@@ -1548,8 +1592,11 @@ const emitPolicy = async (payload) => {
             },
             { autoCommit: false },
           );
+          logTrace("4C. WEBPORTAL_INSERT_ENFERMEDADES_OK", {
+            rowsAffected: resEnf.rowsAffected,
+          });
         } catch (err) {
-          console.error("[STEP: insertEnfermedadesQuery]", {
+          console.error(`[${traceId}] [STEP: insertEnfermedadesQuery]`, {
             codcoti: codCoti,
             filasEnfermedades,
             err,
@@ -1560,8 +1607,12 @@ const emitPolicy = async (payload) => {
 
       try {
         await portalConnection.commit();
+        logTrace("4D. WEBPORTAL_COMMIT_OK", { codCoti });
       } catch (err) {
-        console.error("[STEP: commitPortal]", { codcoti: codCoti, err });
+        console.error(`[${traceId}] [STEP: commitPortal]`, {
+          codcoti: codCoti,
+          err,
+        });
         throw err;
       }
     }
@@ -1578,13 +1629,23 @@ const emitPolicy = async (payload) => {
           { outFormat: oracledb.OUT_FORMAT_OBJECT },
         );
       } catch (err) {
-        console.error("[STEP: selectIdeasegPorPolizaQuery]", { idepol, err });
+        console.error(`[${traceId}] [STEP: selectIdeasegPorPolizaQuery]`, {
+          idepol,
+          err,
+        });
         throw err;
       }
 
-      ideasegList = (asegResult.rows || [])
+      const asegRows = asegResult.rows || [];
+      ideasegList = asegRows
         .map((row) => Number(row.IDEASEG ?? row.ideaseg))
         .filter((val) => Number.isFinite(val));
+
+      logTrace("5. ASEGURADOS_EN_CONSSEG", {
+        idepol: Number(idepol),
+        ideasegList,
+        detalleRows: asegRows,
+      });
 
       if (
         filasDeclaracion.length > 0 ||
@@ -1649,9 +1710,18 @@ const emitPolicy = async (payload) => {
                 .filter(Boolean)
             : [];
 
+        logTrace("6. MAPEO_IDEASEG_CONSSEG", {
+          declConsseg,
+          dpConsseg,
+          enfConsseg,
+          sinMapearDecl: filasDeclaracion.length - declConsseg.length,
+          sinMapearDp: filasDatosParticulares.length - dpConsseg.length,
+          sinMapearEnf: filasEnfermedades.length - enfConsseg.length,
+        });
+
         if (declConsseg.length > 0) {
           try {
-            await acselConnection.execute(
+            const resMergeDecl = await acselConnection.execute(
               mergeDeclSaludConssegQuery,
               {
                 p_decl_consseg_json: {
@@ -1662,8 +1732,11 @@ const emitPolicy = async (payload) => {
               },
               { autoCommit: false },
             );
+            logTrace("7A. CONSSEG_MERGE_DECL_SALUD_OK", {
+              rowsAffected: resMergeDecl.rowsAffected,
+            });
           } catch (err) {
-            console.error("[STEP: mergeDeclSaludConssegQuery]", {
+            console.error(`[${traceId}] [STEP: mergeDeclSaludConssegQuery]`, {
               idepol,
               ideasegList,
               declConsseg,
@@ -1675,7 +1748,7 @@ const emitPolicy = async (payload) => {
 
         if (dpConsseg.length > 0) {
           try {
-            await acselConnection.execute(
+            const resMergeDp = await acselConnection.execute(
               mergeDatPartConssegQuery,
               {
                 p_idepol: Number(idepol),
@@ -1690,8 +1763,12 @@ const emitPolicy = async (payload) => {
               },
               { autoCommit: false },
             );
+            logTrace("7B. CONSSEG_MERGE_DAT_PART_OK", {
+              rowsAffected: resMergeDp.rowsAffected,
+              dpConsseg,
+            });
           } catch (err) {
-            console.error("[STEP: mergeDatPartConssegQuery]", {
+            console.error(`[${traceId}] [STEP: mergeDatPartConssegQuery]`, {
               idepol,
               ideasegList,
               codRamoCert,
@@ -1706,7 +1783,7 @@ const emitPolicy = async (payload) => {
 
         if (enfConsseg.length > 0) {
           try {
-            await acselConnection.execute(
+            const resInsertEnf = await acselConnection.execute(
               insertEnfermedadesConssegQuery,
               {
                 p_enf_consseg_json: {
@@ -1717,8 +1794,11 @@ const emitPolicy = async (payload) => {
               },
               { autoCommit: false },
             );
+            logTrace("7C. CONSSEG_INSERT_ENFERMEDADES_OK", {
+              rowsAffected: resInsertEnf.rowsAffected,
+            });
           } catch (err) {
-            console.error("[STEP: insertEnfermedadesConssegQuery]", {
+            console.error(`[${traceId}] [STEP: insertEnfermedadesConssegQuery]`, {
               idepol,
               ideasegList,
               enfConsseg,
@@ -1735,8 +1815,12 @@ const emitPolicy = async (payload) => {
         ) {
           try {
             await acselConnection.commit();
+            logTrace("7D. CONSSEG_COMMIT_OK", { idepol: Number(idepol) });
           } catch (err) {
-            console.error("[STEP: commitAcselConsseg]", { idepol, err });
+            console.error(`[${traceId}] [STEP: commitAcselConsseg]`, {
+              idepol,
+              err,
+            });
             throw err;
           }
         }
@@ -1751,6 +1835,24 @@ const emitPolicy = async (payload) => {
     let numpolFinal = null;
 
     if (idepol !== null) {
+      try {
+        const preCheck = await acselConnection.execute(
+          checkEstadoPrePostQuery,
+          { idepol: Number(idepol) },
+          { outFormat: oracledb.OUT_FORMAT_OBJECT },
+        );
+        logTrace("8A. ESTADO_ANTES_POST_EMISION", {
+          idepol: Number(idepol),
+          estado: preCheck.rows?.[0] ?? null,
+        });
+      } catch (chkErr) {
+        logTrace("8A. ESTADO_ANTES_POST_EMISION_ERROR", {
+          idepol: Number(idepol),
+          error: chkErr?.message || String(chkErr),
+        });
+      }
+
+      const ideasegParaPost = ideasegList.length > 0 ? ideasegList[0] : null;
       const postEmisionBinds = {
         p_idepol: {
           type: oracledb.NUMBER,
@@ -1765,7 +1867,7 @@ const emitPolicy = async (payload) => {
         p_ideaseg: {
           type: oracledb.NUMBER,
           dir: oracledb.BIND_IN,
-          val: ideasegList.length > 0 ? ideasegList[0] : null,
+          val: ideasegParaPost,
         },
         p_codprod: {
           type: oracledb.STRING,
@@ -1792,6 +1894,12 @@ const emitPolicy = async (payload) => {
         },
       };
 
+      logTrace("8B. INVOCANDO_POST_EMISION_HCM", {
+        p_idepol: Number(idepol),
+        p_numfinanc: numfinanc !== null ? Number(numfinanc) : null,
+        p_ideaseg: ideasegParaPost,
+      });
+
       try {
         const postRes = await acselConnection.execute(
           postEmisionQuery,
@@ -1812,11 +1920,36 @@ const emitPolicy = async (payload) => {
           postRes.outBinds?.p_numpol !== null
             ? Number(postRes.outBinds.p_numpol)
             : null;
+
+        logTrace("9A. POST_EMISION_HCM_OUTBINDS", {
+          codprodFinal,
+          codofiemiFinal,
+          numpolFinal,
+          ideopFinal,
+          stspolFinal,
+        });
+
+        try {
+          const postCheck = await acselConnection.execute(
+            checkEstadoPrePostQuery,
+            { idepol: Number(idepol) },
+            { outFormat: oracledb.OUT_FORMAT_OBJECT },
+          );
+          logTrace("9B. ESTADO_DESPUES_POST_EMISION", {
+            idepol: Number(idepol),
+            estado: postCheck.rows?.[0] ?? null,
+          });
+        } catch (chkErr2) {
+          logTrace("9B. ESTADO_DESPUES_POST_EMISION_ERROR", {
+            idepol: Number(idepol),
+            error: chkErr2?.message || String(chkErr2),
+          });
+        }
       } catch (err) {
-        console.error("[STEP: postEmisionHcm]", {
+        console.error(`[${traceId}] [STEP: postEmisionHcm]`, {
           idepol,
           numfinanc,
-          ideaseg: ideasegList[0] ?? null,
+          ideaseg: ideasegParaPost,
           err,
         });
         throw err;
@@ -1832,35 +1965,44 @@ const emitPolicy = async (payload) => {
           ? String(numpolFinal)
           : null);
 
+    const responseData = {
+      idepol: idepol !== null ? Number(idepol) : null,
+      numfinanc: numfinanc !== null ? Number(numfinanc) : null,
+      numpolFull,
+      numpol: numpolFinal,
+      numpolArmado,
+      ideop: ideopFinal,
+      stspol: stspolFinal,
+      activada,
+      enRevision: !activada,
+    };
+
+    logTrace("10. EMIT_POLICY_EXITO", responseData);
+
     return {
-      data: {
-        idepol: idepol !== null ? Number(idepol) : null,
-        numfinanc: numfinanc !== null ? Number(numfinanc) : null,
-        numpolFull,
-        numpol: numpolFinal,
-        numpolArmado,
-        ideop: ideopFinal,
-        stspol: stspolFinal,
-        activada,
-        enRevision: !activada,
-      },
+      data: responseData,
     };
   } catch (error) {
     if (portalConnection) {
       try {
         await portalConnection.rollback();
+        logTrace("ROLLBACK_PORTAL_OK", {});
       } catch (rbErr) {
-        console.error("Error al hacer rollback en portal:", rbErr);
+        console.error(`[${traceId}] Error al hacer rollback en portal:`, rbErr);
       }
     }
     if (acselConnection) {
       try {
         await acselConnection.rollback();
+        logTrace("ROLLBACK_ACSEL_OK", {});
       } catch (rbErr) {
-        console.error("Error al hacer rollback en Acsel:", rbErr);
+        console.error(`[${traceId}] Error al hacer rollback en Acsel:`, rbErr);
       }
     }
-    console.error("Error al emitir póliza en Acsel (emitPolicy):", error);
+    console.error(
+      `[${traceId}] Error al emitir póliza en Acsel (emitPolicy):`,
+      error,
+    );
     return {
       error: "ERROR EN LA BASE DE DATOS AL EMITIR LA PÓLIZA",
       rawError: error,
@@ -1870,14 +2012,20 @@ const emitPolicy = async (payload) => {
       try {
         await portalConnection.close();
       } catch (err) {
-        console.error("Error al cerrar conexión de portal:", err);
+        console.error(
+          `[${traceId}] Error al cerrar conexión de portal:`,
+          err,
+        );
       }
     }
     if (acselConnection) {
       try {
         await acselConnection.close();
       } catch (err) {
-        console.error("Error al cerrar conexión de emisión:", err);
+        console.error(
+          `[${traceId}] Error al cerrar conexión de emisión:`,
+          err,
+        );
       }
     }
   }
