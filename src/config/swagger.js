@@ -828,7 +828,7 @@ export const openApiSpec = {
         tags: ["Emisión y Pagos"],
         summary: "Obtener configuración pública de emisión y pagos",
         description:
-          "Indica el modo activo de emisión (MOCK | ORACLE), el modo de verificación de pagos (SIMULATED | ORACLE) y las opciones de simulación disponibles en entorno de pruebas.",
+          "Indica el modo activo de emisión (MOCK | ORACLE) y si la URL de pasarela de pago está configurada.",
         responses: {
           200: {
             description: "Configuración pública obtenida exitosamente.",
@@ -841,7 +841,7 @@ export const openApiSpec = {
         tags: ["Emisión y Pagos"],
         summary: "Emitir póliza web a partir de una cotización",
         description:
-          "Genera la emisión (MOCK o ORACLE) a partir de una cotización existente en WEBPORTAL y retorna el recibo pendiente de pago junto con la URL de pasarela. Es idempotente por codCoti.",
+          "Genera la emisión (MOCK o ORACLE) a partir de una cotización existente en WEBPORTAL y retorna el recibo pendiente de pago junto con la URL de pasarela.",
         requestBody: {
           required: true,
           content: {
@@ -889,7 +889,6 @@ export const openApiSpec = {
         },
         responses: {
           201: { description: "Emisión registrada con recibo pendiente de pago." },
-          200: { description: "Se reutilizó una emisión activa previa para la cotización." },
           400: { description: "Datos de entrada inválidos o producto no habilitado." },
           404: { description: "Cotización no encontrada." },
           422: { description: "Rechazo de negocio desde el core (ORA-20xxx)." },
@@ -902,7 +901,7 @@ export const openApiSpec = {
         tags: ["Emisión y Pagos"],
         summary: "Consultar estatus público de emisiones por cédula",
         description:
-          "Consulta pública para la sección Reportar pago. Por privacidad expone únicamente estatus, producto, referencia y fecha (sin datos personales).",
+          "Consulta pública para la sección Reportar pago. Por privacidad expone únicamente estatus, producto, referencia, póliza/recibo, prima y fecha (sin datos personales).",
         parameters: [
           {
             name: "tipoid",
@@ -928,12 +927,13 @@ export const openApiSpec = {
         tags: ["Emisión y Pagos"],
         summary: "Validar el estado de pago de una emisión",
         description:
-          "Verifica el pago del recibo (en modo SIMULATED acepta el campo simulacion; en ORACLE lo ignora). Si se confirma PAGADO, dispara el aprovisionamiento asíncrono de usuario.",
+          "Verifica en Oracle (CONSSEG.RECIBO) si el recibo asociado a la emisión tiene estatus COB. Si se confirma PAGADO, dispara el aprovisionamiento asíncrono de usuario.",
         parameters: [
           {
             name: "codEmi",
             in: "path",
             required: true,
+            description: "Identificador de emisión (equivale a codCoti).",
             schema: { type: "number", example: 101 },
           },
         ],
@@ -946,11 +946,6 @@ export const openApiSpec = {
                 required: ["numid"],
                 properties: {
                   numid: { type: "string", example: "12345678" },
-                  simulacion: {
-                    type: "string",
-                    enum: ["PAGADO", "PENDIENTE", "NO_ENCONTRADO", "ERROR", "TIMEOUT"],
-                    example: "PAGADO",
-                  },
                 },
               },
             },

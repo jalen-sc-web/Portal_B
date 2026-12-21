@@ -1,4 +1,5 @@
 import Portal from "../db/Portal.js";
+import { buildPasarelaUrl } from "./emision/emisionService.js";
 
 export const getOwnerDetails = async ({ tipoid, numid, dvid }) => {
   if (!tipoid || !numid) {
@@ -831,6 +832,8 @@ export const getQuoteDetails = async ({ codCoti }) => {
 };
 
 export const emitPolicyDetails = async (payload) => {
+  console.log(payload);
+  
   const codCoti = payload?.cotizacion?.codcoti ?? payload?.codCoti;
   const asegurados = payload?.asegurados;
   const coberturas = payload?.coberturas;
@@ -917,7 +920,28 @@ export const emitPolicyDetails = async (payload) => {
       ? data.activada
       : Boolean(idepol != null && numpolFinal);
   const enRevision =
-    typeof data.enRevision === "boolean" ? data.enRevision : !activada;
+  typeof data.enRevision === "boolean" ? data.enRevision : !activada;
+  const montoTotal = Number(
+      normalizedPayload.coberturas
+        .reduce((acc, c) => acc + (Number.isFinite(c.prima) ? c.prima : 0), 0)
+        .toFixed(2),
+    );
+  const pagoUrl = enRevision
+    ? null
+    : buildPasarelaUrl({
+        numRecibo: numpolArmado || numpolFinal || "",
+        montoRecibo: data.montoRecibo ?? montoTotal,
+        referencia:
+          data.codCotiRef ||
+          `${normalizedPayload.cotizacion.codprod || "1007"}-${codCoti}`,
+        codEmi: idepol,
+        tipoid: payload.titular.tipoid,
+        numid: payload.titular.numid,
+      });
+
+  if (result.data?.idepol != null) {
+    await Portal.updateQuoteIdepol(Number(codCoti), result.data.idepol);
+  }
 
   return {
     success: true,
@@ -932,6 +956,7 @@ export const emitPolicyDetails = async (payload) => {
       stspol: stspolFinal,
       activada,
       enRevision,
+      pagoUrl
     },
     message: result.message || "Póliza emitida exitosamente.",
   };

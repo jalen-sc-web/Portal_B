@@ -27,6 +27,21 @@ const stripOracleErrorPrefix = (msg) => {
     .trim();
 };
 
+const extractInnerOracleErrorMessage = (msg) => {
+  const base = stripOracleErrorPrefix(msg)
+    .replace(/\s*\|\s*ORA-\d+.*$/i, "")
+    .trim();
+  const nestedMatches = [...base.matchAll(/ORA-20\d{3}:\s*/gi)];
+  const innermost =
+    nestedMatches.length > 0
+      ? base.slice(
+          nestedMatches[nestedMatches.length - 1].index +
+            nestedMatches[nestedMatches.length - 1][0].length,
+        )
+      : base;
+  return innermost.replace(/\s*ORA-06512:.*$/i, "").trim();
+};
+
 const isTimeoutError = (err) => {
   const code = String(err?.code || "");
   const msg = String(err?.message || "");
@@ -199,7 +214,7 @@ export const emitirEnCore = async ({ codEmi, codProd, payloadCore }) => {
 
     if (err?.errorNum >= 20000 && err?.errorNum <= 20299) {
       const bizErr = new Error(
-        stripOracleErrorPrefix(err.message) ||
+        extractInnerOracleErrorMessage(err.message) ||
           "El core rechazó la emisión por reglas de negocio.",
       );
       bizErr.statusCode = 422;

@@ -1,13 +1,10 @@
 import { describe, test, expect, vi, beforeEach } from "vitest";
 
-vi.mock("../../src/db/Emision.js", () => ({
-  default: {
-    findPendingPaymentForCron: vi.fn(),
-    findPaidUnprovisionedForCron: vi.fn(),
-    claimForProvisioning: vi.fn(),
-    markProvisioningResult: vi.fn(),
-    registerVerification: vi.fn(),
-  },
+vi.mock("../../src/config/database.js", () => ({
+  getPortalConnection: vi.fn(),
+  getAcselConnection: vi.fn(),
+  portalTable: (t) => `WEBPORTAL.${t}`,
+  acselTable: (t) => `CONSSEG.${t}`,
 }));
 
 vi.mock("../../src/services/emision/accountProvisioner.js", () => ({
@@ -16,14 +13,10 @@ vi.mock("../../src/services/emision/accountProvisioner.js", () => ({
   },
 }));
 
-vi.mock("../../src/services/emision/paymentVerifier.js", () => ({
-  default: {
-    getPaymentVerifyMode: vi.fn().mockReturnValue("SIMULATED"),
-    verifyPayment: vi.fn(),
-  },
-}));
-
-import EmisionDB from "../../src/db/Emision.js";
+import {
+  getPortalConnection,
+  getAcselConnection,
+} from "../../src/config/database.js";
 import accountProvisioner from "../../src/services/emision/accountProvisioner.js";
 import emisionCronService from "../../src/services/emision/emisionCronService.js";
 
@@ -33,53 +26,176 @@ describe("EmisionCronService", () => {
     emisionCronService.__resetStateForTests();
   });
 
-  test("debería procesar únicamente registros cuyo claim atómico tenga éxito (sin duplicar)", async () => {
-    EmisionDB.findPaidUnprovisionedForCron.mockResolvedValue({
-      data: [
-        { CODEMI: 1, NUMID: "11111111" },
-        { CODEMI: 2, NUMID: "22222222" },
-      ],
+  test("debería retornar resumen vacío sin abrir conexión Acsel cuando no hay cotizaciones VAL con IDEPOL", async () => {
+    const portalConn = {
+      execute: vi.fn().mockResolvedValue({ rows: [] }),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    getPortalConnection.mockResolvedValue(portalConn);
+
+    const summary = await emisionCronService.runCycle();
+
+    expect(summary).toEqual({
+      skipped: false,
+      paymentsChecked: 0,
+      paymentsConfirmed: 0,
+      usersProcessed: 0,
+      usersCreated: 0,
+      usersExisting: 0,
+      conflicts: 0,
+      errors: 0,
     });
-    // El registro 1 es tomado; el 2 ya fue reclamado por otro worker
-    EmisionDB.claimForProvisioning
-      .mockResolvedValueOnce({ claimed: true })
-      .mockResolvedValueOnce({ claimed: false });
+    expect(getAcselConnection).not.toHaveBeenCalled();
+    expect(portalConn.close).toHaveBeenCalledTimes(1);
+  });
+
+  test("debería aprovisionar usuario y marcar STSCOT = 'EMI' cuando el recibo está cobrado (STSREC = 'COB')", async () => {
+    const portalConn = {
+      execute: vi
+        .fn()
+        .mockResolvedValueOnce({
+          rows: [
+            {
+              CODCOTI: 44,
+              CODPROD: "1007",
+              IDEPOL: 5001,
+              NOMBRE: "MARIA PEREZ",
+              EMAIL: "maria@example.com",
+            },
+          ],
+        })
+        .mockResolvedValueOnce({ rowsAffected: 1 }),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    const acselConn = {
+      execute: vi.fn().mockResolvedValue({
+        rows: [
+          {
+            STSREC: "COB",
+            TITULAR_NUMID: "19876543",
+            TITULAR_EMAIL: "alt@example.com",
+            TITULAR_NOMBRE: "MARIA PEREZ",
+          },
+        ],
+      }),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+
+    getPortalConnection.mockResolvedValue(portalConn);
+    getAcselConnection.mockResolvedValue(acselConn);
     accountProvisioner.provisionForEmission.mockResolvedValue({
       indUsuario: "S",
       indCorreo: "S",
       msgError: null,
     });
-    EmisionDB.markProvisioningResult.mockResolvedValue({ success: true });
 
-    const summary = await emisionCronService.runCycle({ skipPaymentCheck: true });
+    const summary = await emisionCronService.runCycle();
 
-    expect(summary.skipped).toBe(false);
-    expect(summary.usersProcessed).toBe(1);
-    expect(summary.usersCreated).toBe(1);
-    expect(accountProvisioner.provisionForEmission).toHaveBeenCalledTimes(1);
-    expect(EmisionDB.markProvisioningResult).toHaveBeenCalledWith(1, {
-      indUsuario: "S",
-      indCorreo: "S",
-      msgError: null,
+    expect(summary).toEqual({
+      skipped: false,
+      paymentsChecked: 1,
+      paymentsConfirmed: 1,
+      usersProcessed: 1,
+      usersCreated: 1,
+      usersExisting: 0,
+      conflicts: 0,
+      errors: 0,
     });
+    expect(accountProvisioner.provisionForEmission).toHaveBeenCalledWith({
+      CODCOTI: 44,
+      CODPROD: "1007",
+      IDEPOL: 5001,
+      NUMID: "19876543",
+      EMAIL: "maria@example.com",
+      NOMBRE: "MARIA PEREZ",
+    });
+    expect(portalConn.execute).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining("SET STSCOT = 'EMI'"),
+      { codCoti: 44 },
+      { autoCommit: true },
+    );
+    expect(acselConn.close).toHaveBeenCalledTimes(1);
+    expect(portalConn.close).toHaveBeenCalledTimes(1);
   });
 
-  test("debería revertir IND_USUARIO a 'N' si provisionForEmission lanza excepción inesperada", async () => {
-    EmisionDB.findPaidUnprovisionedForCron.mockResolvedValue({
-      data: [{ CODEMI: 9, NUMID: "99999999" }],
-    });
-    EmisionDB.claimForProvisioning.mockResolvedValue({ claimed: true });
-    accountProvisioner.provisionForEmission.mockRejectedValue(new Error("Fallo temporal DB"));
-    EmisionDB.markProvisioningResult.mockResolvedValue({ success: true });
+  test("debería omitir aprovisionamiento y no actualizar STSCOT cuando no existe recibo cobrado", async () => {
+    const portalConn = {
+      execute: vi.fn().mockResolvedValueOnce({
+        rows: [
+          {
+            CODCOTI: 45,
+            CODPROD: "1010",
+            IDEPOL: 5002,
+            NOMBRE: "PEDRO LOPEZ",
+            EMAIL: "pedro@example.com",
+          },
+        ],
+      }),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    const acselConn = {
+      execute: vi.fn().mockResolvedValue({ rows: [] }),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
 
-    const summary = await emisionCronService.runCycle({ skipPaymentCheck: true });
+    getPortalConnection.mockResolvedValue(portalConn);
+    getAcselConnection.mockResolvedValue(acselConn);
+
+    const summary = await emisionCronService.runCycle();
+
+    expect(summary.paymentsChecked).toBe(1);
+    expect(summary.paymentsConfirmed).toBe(0);
+    expect(summary.usersProcessed).toBe(0);
+    expect(accountProvisioner.provisionForEmission).not.toHaveBeenCalled();
+    expect(portalConn.execute).toHaveBeenCalledTimes(1);
+    expect(acselConn.close).toHaveBeenCalledTimes(1);
+    expect(portalConn.close).toHaveBeenCalledTimes(1);
+  });
+
+  test("debería incrementar errors y no marcar STSCOT = 'EMI' si provisionForEmission falla", async () => {
+    const portalConn = {
+      execute: vi.fn().mockResolvedValueOnce({
+        rows: [
+          {
+            CODCOTI: 46,
+            CODPROD: "1007",
+            IDEPOL: 5003,
+            NOMBRE: "ANA GOMEZ",
+            EMAIL: "ana@example.com",
+          },
+        ],
+      }),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    const acselConn = {
+      execute: vi.fn().mockResolvedValue({
+        rows: [
+          {
+            STSREC: "COB",
+            TITULAR_NUMID: "12345678",
+            TITULAR_EMAIL: "ana@example.com",
+            TITULAR_NOMBRE: "ANA GOMEZ",
+          },
+        ],
+      }),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+
+    getPortalConnection.mockResolvedValue(portalConn);
+    getAcselConnection.mockResolvedValue(acselConn);
+    accountProvisioner.provisionForEmission.mockRejectedValue(
+      new Error("Fallo temporal DB"),
+    );
+
+    const summary = await emisionCronService.runCycle();
 
     expect(summary.errors).toBe(1);
-    expect(EmisionDB.markProvisioningResult).toHaveBeenCalledWith(9, {
-      indUsuario: "N",
-      indCorreo: "N",
-      msgError: "Fallo temporal DB",
-    });
+    expect(summary.paymentsConfirmed).toBe(1);
+    expect(summary.usersProcessed).toBe(1);
+    expect(portalConn.execute).toHaveBeenCalledTimes(1);
+    expect(acselConn.close).toHaveBeenCalledTimes(1);
+    expect(portalConn.close).toHaveBeenCalledTimes(1);
   });
 
   test("debería omitir ejecución concurrente si ya hay un ciclo en curso", async () => {
@@ -88,13 +204,17 @@ describe("EmisionCronService", () => {
       releaseFirst = resolve;
     });
 
-    EmisionDB.findPaidUnprovisionedForCron.mockImplementation(async () => {
-      await blocker;
-      return { data: [] };
-    });
+    const portalConn = {
+      execute: vi.fn().mockImplementation(async () => {
+        await blocker;
+        return { rows: [] };
+      }),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    getPortalConnection.mockResolvedValue(portalConn);
 
-    const firstPromise = emisionCronService.runCycle({ skipPaymentCheck: true });
-    const secondResult = await emisionCronService.runCycle({ skipPaymentCheck: true });
+    const firstPromise = emisionCronService.runCycle();
+    const secondResult = await emisionCronService.runCycle();
 
     expect(secondResult).toEqual({ skipped: true });
 

@@ -242,4 +242,41 @@ describe("CoreEmissionAdapter", () => {
     });
     expect(mockConn.close).toHaveBeenCalledTimes(1);
   });
+
+  test("debería extraer solo el mensaje interno ante ORA-20100 anidados (con o sin PASO y cola ORA-06512)", async () => {
+    process.env.EMISION_MODE = "ORACLE";
+    process.env.EMISION_CORE_PROC_1010 = "WEBPORTAL.PR_PORTAL.EMITIR_FUN";
+
+    const expectedMessage =
+      "En el Cert. # 1 para el Asegurado 00000029720376 el CÂ¿digo de Parentesco 0001 y el Sexo (F) NO concuerdan";
+
+    const samples = [
+      `ORA-20100: IdePol 3438299 Cert. 1 cTipoMovP (D) Error. ORA-20100: ${expectedMessage}`,
+      `ORA-20100: PASO [CONSSEG.PR_CERT]: IdePol 3438299 Cert. 1 cTipoMovP (D) Error. ORA-20100: ${expectedMessage} ORA-06512: at "CONSSEG.PKG_X", line 10`,
+    ];
+
+    for (const rawMessage of samples) {
+      const mockConn = {
+        execute: vi.fn().mockRejectedValue({
+          errorNum: 20100,
+          message: rawMessage,
+        }),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+      getAcselConnection.mockResolvedValueOnce(mockConn);
+
+      await expect(
+        coreEmissionAdapter.emitirEnCore({
+          codEmi: 16,
+          codProd: "1010",
+          payloadCore: { prima: 75.25 },
+        }),
+      ).rejects.toMatchObject({
+        statusCode: 422,
+        isOperational: true,
+        message: expectedMessage,
+      });
+      expect(mockConn.close).toHaveBeenCalledTimes(1);
+    }
+  });
 });

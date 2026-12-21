@@ -21,9 +21,7 @@ describe("Emision Routes (HTTP)", () => {
 
   test("GET /apixportal/api/v1/emision/config debería devolver configuración pública", async () => {
     emisionService.getPublicConfig.mockReturnValue({
-      emisionMode: "MOCK",
-      paymentVerifyMode: "SIMULATED",
-      simulaciones: [{ value: "PAGADO", label: "Pago exitoso" }],
+      emisionMode: "ORACLE",
       pasarelaConfigurada: true,
     });
 
@@ -31,7 +29,10 @@ describe("Emision Routes (HTTP)", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.status).toBe(true);
-    expect(res.body.data.paymentVerifyMode).toBe("SIMULATED");
+    expect(res.body.data).toEqual({
+      emisionMode: "ORACLE",
+      pasarelaConfigurada: true,
+    });
   });
 
   test("POST /apixportal/api/v1/emision/emitir debería devolver 201 al emitir", async () => {
@@ -82,6 +83,10 @@ describe("Emision Routes (HTTP)", () => {
     expect(res.status).toBe(200);
     expect(res.body.status).toBe(true);
     expect(res.body.data.pagado).toBe(true);
+    expect(emisionService.verificarPago).toHaveBeenCalledWith({
+      codEmi: "101",
+      numid: "12345678",
+    });
   });
 
   test("POST /apixportal/api/v1/emision/consultar-usuario debería devolver instrucción de soporte o ingreso", async () => {
