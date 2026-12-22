@@ -45,20 +45,35 @@ export const buildPasarelaUrl = ({
     return null;
   }
 
-  const tipoClean = String(tipoid || "V")
-    .toUpperCase()
-    .replace(/[^A-Z]/g, "") || "V";
+  const tipoClean =
+    String(tipoid || "V")
+      .toUpperCase()
+      .replace(/[^A-Z]/g, "") || "V";
   const numClean = String(numid || "").replace(/\D/g, "");
-  console.log(numid);
-  
 
-  return String(template)
+  let built = String(template)
     .replaceAll("{tipoid}", encodeURIComponent(tipoClean))
     .replaceAll("{numid}", encodeURIComponent(numClean))
     .replaceAll("{numRecibo}", encodeURIComponent(numRecibo || ""))
-    .replaceAll("{monto}", encodeURIComponent(montoRecibo != null ? String(montoRecibo) : ""))
+    .replaceAll(
+      "{monto}",
+      encodeURIComponent(montoRecibo != null ? String(montoRecibo) : ""),
+    )
     .replaceAll("{ref}", encodeURIComponent(referencia || ""))
-    .replaceAll("{codEmi}", encodeURIComponent(codEmi != null ? String(codEmi) : ""));
+    .replaceAll(
+      "{codEmi}",
+      encodeURIComponent(codEmi != null ? String(codEmi) : ""),
+    );
+
+  // Asegura query string válido si falta '?' tras /pagos/
+  if (!built.includes("?") && built.includes("p_identification_type=")) {
+    built = built.replace(
+      /(\/pagos)\/?(?=p_identification_type=)/i,
+      "$1/?",
+    );
+  }
+
+  return built;
 };
 
 export const getPublicConfig = () => {
