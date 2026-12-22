@@ -832,8 +832,6 @@ export const getQuoteDetails = async ({ codCoti }) => {
 };
 
 export const emitPolicyDetails = async (payload) => {
-  console.log(payload);
-  
   const codCoti = payload?.cotizacion?.codcoti ?? payload?.codCoti;
   const asegurados = payload?.asegurados;
   const coberturas = payload?.coberturas;
@@ -921,6 +919,7 @@ export const emitPolicyDetails = async (payload) => {
       : Boolean(idepol != null && numpolFinal);
   const enRevision =
   typeof data.enRevision === "boolean" ? data.enRevision : !activada;
+  const cuadro = enRevision ? null : (data.cuadro ?? null);
   const montoTotal = Number(
       normalizedPayload.coberturas
         .reduce((acc, c) => acc + (Number.isFinite(c.prima) ? c.prima : 0), 0)
@@ -956,7 +955,8 @@ export const emitPolicyDetails = async (payload) => {
       stspol: stspolFinal,
       activada,
       enRevision,
-      pagoUrl
+      pagoUrl,
+      cuadro
     },
     message: result.message || "Póliza emitida exitosamente.",
   };

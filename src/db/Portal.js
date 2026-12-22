@@ -953,11 +953,11 @@ const getQuoteFromTables = async ({
 };
 
 const emitPolicy = async (payload) => {
-  const traceId = `EMIT-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-  const logTrace = (step, data) => {
-    console.log(`[${traceId}] [${step}]`, JSON.stringify(data, null, 2));
-  };
-
+  const traceId =
+  payload?.traceId ||
+  payload?.cotizacion?.traceId ||
+  `emit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  
   const query = `
     BEGIN
       webportal.pr_portal.emitir_hcm(
@@ -1325,16 +1325,7 @@ const emitPolicy = async (payload) => {
       typeof payload === "string" ? JSON.parse(payload) : payload;
     const jsonPayload = JSON.stringify(parsedPayload);
 
-    logTrace("0. PAYLOAD_RECIBIDO", {
-      cotizacion: parsedPayload?.cotizacion ?? null,
-      cntAsegurados: Array.isArray(parsedPayload?.asegurados)
-        ? parsedPayload.asegurados.length
-        : 0,
-      declaracionesSalud: parsedPayload?.declaracionesSalud ?? [],
-    });
-
     acselConnection = await getAcselConnection();
-    logTrace("1. CONEXION_ACSEL_OK", { connected: true });
 
     const binds = {
       p_json: {
@@ -1366,12 +1357,6 @@ const emitPolicy = async (payload) => {
     const idepol = result.outBinds?.nidepol ?? null;
     const numfinanc = result.outBinds?.nnumfinanc ?? null;
     const numpolFull = result.outBinds?.vnumpol_full ?? null;
-
-    logTrace("2. EMITIR_HCM_RESULTADO", {
-      idepol,
-      numfinanc,
-      numpolFull,
-    });
 
     const codCoti = parsedPayload?.cotizacion?.codcoti ?? null;
     const codRamoCert = String(parsedPayload?.cotizacion?.codprod || "1007");
@@ -1507,13 +1492,6 @@ const emitPolicy = async (payload) => {
       }
     }
 
-    logTrace("3. FILAS_PARSEDAS_DESDE_PAYLOAD", {
-      codCoti,
-      filasDeclaracion,
-      filasDatosParticulares,
-      filasEnfermedades,
-    });
-
     // 1) Guardar primero en WEBPORTAL -> portalConnection
     if (
       idepol !== null &&
@@ -1538,9 +1516,6 @@ const emitPolicy = async (payload) => {
             },
             { autoCommit: false },
           );
-          logTrace("4A. WEBPORTAL_INSERT_DECL_SALUD_OK", {
-            rowsAffected: resDecl.rowsAffected,
-          });
         } catch (err) {
           console.error(`[${traceId}] [STEP: insertDeclSaludQuery]`, {
             codcoti: codCoti,
@@ -1565,9 +1540,6 @@ const emitPolicy = async (payload) => {
             },
             { autoCommit: false },
           );
-          logTrace("4B. WEBPORTAL_INSERT_DAT_PART_OK", {
-            rowsAffected: resDp.rowsAffected,
-          });
         } catch (err) {
           console.error(`[${traceId}] [STEP: insertDatPartQuery]`, {
             codcoti: codCoti,
@@ -1592,9 +1564,6 @@ const emitPolicy = async (payload) => {
             },
             { autoCommit: false },
           );
-          logTrace("4C. WEBPORTAL_INSERT_ENFERMEDADES_OK", {
-            rowsAffected: resEnf.rowsAffected,
-          });
         } catch (err) {
           console.error(`[${traceId}] [STEP: insertEnfermedadesQuery]`, {
             codcoti: codCoti,
@@ -1607,7 +1576,6 @@ const emitPolicy = async (payload) => {
 
       try {
         await portalConnection.commit();
-        logTrace("4D. WEBPORTAL_COMMIT_OK", { codCoti });
       } catch (err) {
         console.error(`[${traceId}] [STEP: commitPortal]`, {
           codcoti: codCoti,
@@ -1640,12 +1608,6 @@ const emitPolicy = async (payload) => {
       ideasegList = asegRows
         .map((row) => Number(row.IDEASEG ?? row.ideaseg))
         .filter((val) => Number.isFinite(val));
-
-      logTrace("5. ASEGURADOS_EN_CONSSEG", {
-        idepol: Number(idepol),
-        ideasegList,
-        detalleRows: asegRows,
-      });
 
       if (
         filasDeclaracion.length > 0 ||
@@ -1710,15 +1672,6 @@ const emitPolicy = async (payload) => {
                 .filter(Boolean)
             : [];
 
-        logTrace("6. MAPEO_IDEASEG_CONSSEG", {
-          declConsseg,
-          dpConsseg,
-          enfConsseg,
-          sinMapearDecl: filasDeclaracion.length - declConsseg.length,
-          sinMapearDp: filasDatosParticulares.length - dpConsseg.length,
-          sinMapearEnf: filasEnfermedades.length - enfConsseg.length,
-        });
-
         if (declConsseg.length > 0) {
           try {
             const resMergeDecl = await acselConnection.execute(
@@ -1732,9 +1685,6 @@ const emitPolicy = async (payload) => {
               },
               { autoCommit: false },
             );
-            logTrace("7A. CONSSEG_MERGE_DECL_SALUD_OK", {
-              rowsAffected: resMergeDecl.rowsAffected,
-            });
           } catch (err) {
             console.error(`[${traceId}] [STEP: mergeDeclSaludConssegQuery]`, {
               idepol,
@@ -1763,10 +1713,6 @@ const emitPolicy = async (payload) => {
               },
               { autoCommit: false },
             );
-            logTrace("7B. CONSSEG_MERGE_DAT_PART_OK", {
-              rowsAffected: resMergeDp.rowsAffected,
-              dpConsseg,
-            });
           } catch (err) {
             console.error(`[${traceId}] [STEP: mergeDatPartConssegQuery]`, {
               idepol,
@@ -1794,9 +1740,6 @@ const emitPolicy = async (payload) => {
               },
               { autoCommit: false },
             );
-            logTrace("7C. CONSSEG_INSERT_ENFERMEDADES_OK", {
-              rowsAffected: resInsertEnf.rowsAffected,
-            });
           } catch (err) {
             console.error(`[${traceId}] [STEP: insertEnfermedadesConssegQuery]`, {
               idepol,
@@ -1815,7 +1758,6 @@ const emitPolicy = async (payload) => {
         ) {
           try {
             await acselConnection.commit();
-            logTrace("7D. CONSSEG_COMMIT_OK", { idepol: Number(idepol) });
           } catch (err) {
             console.error(`[${traceId}] [STEP: commitAcselConsseg]`, {
               idepol,
@@ -1841,10 +1783,6 @@ const emitPolicy = async (payload) => {
           { idepol: Number(idepol) },
           { outFormat: oracledb.OUT_FORMAT_OBJECT },
         );
-        logTrace("8A. ESTADO_ANTES_POST_EMISION", {
-          idepol: Number(idepol),
-          estado: preCheck.rows?.[0] ?? null,
-        });
       } catch (chkErr) {
         logTrace("8A. ESTADO_ANTES_POST_EMISION_ERROR", {
           idepol: Number(idepol),
@@ -1894,12 +1832,6 @@ const emitPolicy = async (payload) => {
         },
       };
 
-      logTrace("8B. INVOCANDO_POST_EMISION_HCM", {
-        p_idepol: Number(idepol),
-        p_numfinanc: numfinanc !== null ? Number(numfinanc) : null,
-        p_ideaseg: ideasegParaPost,
-      });
-
       try {
         const postRes = await acselConnection.execute(
           postEmisionQuery,
@@ -1921,24 +1853,12 @@ const emitPolicy = async (payload) => {
             ? Number(postRes.outBinds.p_numpol)
             : null;
 
-        logTrace("9A. POST_EMISION_HCM_OUTBINDS", {
-          codprodFinal,
-          codofiemiFinal,
-          numpolFinal,
-          ideopFinal,
-          stspolFinal,
-        });
-
         try {
           const postCheck = await acselConnection.execute(
             checkEstadoPrePostQuery,
             { idepol: Number(idepol) },
             { outFormat: oracledb.OUT_FORMAT_OBJECT },
           );
-          logTrace("9B. ESTADO_DESPUES_POST_EMISION", {
-            idepol: Number(idepol),
-            estado: postCheck.rows?.[0] ?? null,
-          });
         } catch (chkErr2) {
           logTrace("9B. ESTADO_DESPUES_POST_EMISION_ERROR", {
             idepol: Number(idepol),
@@ -1965,6 +1885,31 @@ const emitPolicy = async (payload) => {
           ? String(numpolFinal)
           : null);
 
+    let cuadroInfo = null;
+    if (activada && idepol !== null) {
+      const codinterRef =
+        parsedPayload?.cotizacion?.codinter ?? parsedPayload?.codinter ?? null;
+      const codprodRef = codprodFinal || codRamoCert;
+
+      try {
+        cuadroInfo = await enqueuePolicyReport(acselConnection, {
+          idepol: Number(idepol),
+          numcert: 1,
+          ideop: ideopFinal,
+          codinter: codinterRef,
+          codprod: codprodRef,
+          traceId,
+        });
+      } catch (repErr) {
+        console.error(`[${traceId}] [STEP: enqueuePolicyReport]`, {
+          idepol,
+          ideop: ideopFinal,
+          codprod: codprodRef,
+          repErr,
+        });
+      }
+    }
+
     const responseData = {
       idepol: idepol !== null ? Number(idepol) : null,
       numfinanc: numfinanc !== null ? Number(numfinanc) : null,
@@ -1975,9 +1920,8 @@ const emitPolicy = async (payload) => {
       stspol: stspolFinal,
       activada,
       enRevision: !activada,
+      cuadro: cuadroInfo,
     };
-
-    logTrace("10. EMIT_POLICY_EXITO", responseData);
 
     return {
       data: responseData,
@@ -1986,7 +1930,6 @@ const emitPolicy = async (payload) => {
     if (portalConnection) {
       try {
         await portalConnection.rollback();
-        logTrace("ROLLBACK_PORTAL_OK", {});
       } catch (rbErr) {
         console.error(`[${traceId}] Error al hacer rollback en portal:`, rbErr);
       }
@@ -1994,7 +1937,6 @@ const emitPolicy = async (payload) => {
     if (acselConnection) {
       try {
         await acselConnection.rollback();
-        logTrace("ROLLBACK_ACSEL_OK", {});
       } catch (rbErr) {
         console.error(`[${traceId}] Error al hacer rollback en Acsel:`, rbErr);
       }
@@ -2029,6 +1971,101 @@ const emitPolicy = async (payload) => {
       }
     }
   }
+};
+
+const enqueuePolicyReport = async (
+  acselConnection,
+  { idepol, numcert = 1, ideop = null, codinter = null, codprod = null, traceId }
+) => {
+  if (!idepol) return null;
+
+  if (codinter && codprod) {
+    const authRes = await acselConnection.execute(
+      `SELECT consseg.pr_intermediario.autoriza_impresion_cuadro(:codinter, :codprod) AS AUTORIZA
+       FROM DUAL`,
+      { codinter: String(codinter), codprod: String(codprod) },
+      { outFormat: oracledb.OUT_FORMAT_OBJECT }
+    );
+
+    if (authRes.rows?.[0]?.AUTORIZA !== "S") {
+      return {
+        autorizado: false,
+        cuadro: null,
+        ideop: ideop ?? null,
+        reportHash: null,
+        reportUrl: null,
+      };
+    }
+  }
+
+  const plsql = `
+    DECLARE
+      v_oper        VARCHAR2(22);
+      v_cuadro      VARCHAR2(30);
+      v_json_params VARCHAR2(4000);
+      v_user_pub    VARCHAR2(200);
+      v_base_url    VARCHAR2(1000);
+    BEGIN
+      IF :p_ideop IS NOT NULL THEN
+        v_oper := TO_CHAR(:p_ideop);
+      ELSE
+        SELECT TO_CHAR(MAX(numoper))
+        INTO   v_oper
+        FROM   consseg.oper_pol
+        WHERE  idepol  = :p_idepol
+        AND    numcert = :p_numcert
+        AND    tipoop  = 'EMI';
+      END IF;
+
+      SELECT LOWER(prd.nomreportecert)
+      INTO   v_cuadro
+      FROM   consseg.producto prd
+      JOIN   consseg.poliza pol ON pol.codprod = prd.codprod
+      WHERE  pol.idepol = :p_idepol;
+
+      IF v_cuadro IS NULL THEN
+        RAISE_APPLICATION_ERROR(-20001, 'Producto sin nomreportecert configurado.');
+      END IF;
+
+      v_json_params := '{"p_poliza":' || :p_idepol
+                    || ',"p_numcert":' || :p_numcert
+                    || ',"p_ideop":' || NVL(v_oper, 'null') || '}';
+
+      v_user_pub := portal.toolkit.get_constant_value('ID_USER_PUBLIC');
+      v_base_url := portal.toolkit.get_constant_value('REPORTS_FROM_ASGAPI');
+
+      portal.reports_manager.add_report_exec_from_third(
+        NULL,
+        v_cuadro,
+        v_json_params,
+        v_user_pub,
+        :p_report_hash
+      );
+
+      :p_cuadro     := v_cuadro;
+      :p_ideop_out  := v_oper;
+      :p_report_url := v_base_url || :p_report_hash;
+    END;
+  `;
+
+  const res = await acselConnection.execute(plsql, {
+    p_idepol: Number(idepol),
+    p_numcert: Number(numcert),
+    p_ideop: ideop !== null && ideop !== undefined ? Number(ideop) : null,
+    p_report_hash: { dir: oracledb.BIND_OUT, type: oracledb.STRING, maxSize: 300 },
+    p_cuadro: { dir: oracledb.BIND_OUT, type: oracledb.STRING, maxSize: 60 },
+    p_ideop_out: { dir: oracledb.BIND_OUT, type: oracledb.STRING, maxSize: 40 },
+    p_report_url: { dir: oracledb.BIND_OUT, type: oracledb.STRING, maxSize: 1500 },
+  });
+
+  const out = res.outBinds || {};
+  return {
+    autorizado: true,
+    cuadro: out.p_cuadro ?? null,
+    ideop: out.p_ideop_out ?? (ideop !== null ? String(ideop) : null),
+    reportHash: out.p_report_hash ?? null,
+    reportUrl: out.p_report_url ?? null,
+  };
 };
 
 const getQuoteById = async ({ codCoti }) => {
