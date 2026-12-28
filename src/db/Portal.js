@@ -2127,19 +2127,18 @@ const updateQuoteIdepol = async (codCoti, idepol) => {
 /**
  * Consulta una cotización emitida (con IDEPOL asignado) por su CODCOTI.
  */
-const getEmittedQuoteByCodCoti = async (codCoti) => {
+const getEmittedQuoteByCodCoti = async (idepol) => {
   let portalConn;
   try {
     portalConn = await getPortalConnection();
     const sql = `
       SELECT CODCOTI, CODCOTI_REF, CODPROD, NOMBRE_ASEG, EMAIL, PRIMA, CODOFIEMI, STSCOT, FECHACREA, IDEPOL
       FROM ${portalTable("COTIZACIONES")}
-      WHERE CODCOTI = :codCoti
-        AND IDEPOL IS NOT NULL
+      WHERE IDEPOL = :idepol
     `;
     const result = await portalConn.execute(
       sql,
-      { codCoti: Number(codCoti) },
+      { idepol: Number(idepol) },
       { outFormat: oracledb.OUT_FORMAT_OBJECT },
     );
     return { data: result.rows?.[0] || null };

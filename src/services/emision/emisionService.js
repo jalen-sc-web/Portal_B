@@ -287,6 +287,7 @@ export const verificarPago = async ({ codEmi, numid } = {}) => {
   if (!cleanNum || cleanNum.length < 6) {
     throw opError("Debe proporcionar el número de documento del titular.", 400);
   }
+console.log(idNum);
 
   const found = await PortalDB.getEmittedQuoteByCodCoti(idNum);
   if (found?.error) {
@@ -301,7 +302,7 @@ export const verificarPago = async ({ codEmi, numid } = {}) => {
     );
   }
 
-  const policyRes = await PortalDB.getPolicyReceiptInfoByIdepol(quote.IDEPOL);
+  const policyRes = await PortalDB.getPolicyReceiptInfoByIdepol(idNum);
   if (policyRes?.error) {
     throw opError(policyRes.error, 500);
   }
