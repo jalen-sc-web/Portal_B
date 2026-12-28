@@ -603,7 +603,8 @@ const saveQuoteInTables = async (
       return matchPlan && matchRev;
     });
 
-    const multiAsegurado = asegurados.length > 1;
+    const esFunerario = String(codProd) === "1010";
+    const multiAsegurado = !esFunerario && asegurados.length > 1;
 
     for (const cob of coberturasDelPlan) {
       const rawNro = cob.nroAse ?? cob.nroase ?? null;
