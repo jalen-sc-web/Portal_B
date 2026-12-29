@@ -21,6 +21,9 @@ router
     .post("/lval", valrepController.getLval)
     .post("/parent", valrepController.getParent)
     .post("/funerario/parent", valrepController.getFuneralParent)
+    .post("/brand", valrepController.getBrands)
+    .post("/models", valrepController.getModels)
+    .post("/version", valrepController.getVersions)
 
     .post("/questions", valrepController.getQuestions)
     .post("/enfermedades", valrepController.getEnfermedades)

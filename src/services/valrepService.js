@@ -21,6 +21,12 @@ const setInCache = (key, data) => {
     });
 };
 
+const normalizeParam = (value) => {
+    if (value === undefined || value === null) return null;
+    const trimmed = String(value).trim();
+    return trimmed === '' ? null : trimmed;
+};
+
 export const getCountries = async () => {
     const cacheKey = 'catalog_countries';
     const cached = getFromCache(cacheKey);
@@ -206,6 +212,88 @@ export const getEnfermedades = async () => {
     return result.data;
 };
 
+export const getBrands = async ({ anoveh } = {}) => {
+    const year = normalizeParam(anoveh);
+    if (!year || Number.isNaN(Number(year))) {
+        const err = new Error('El parámetro anoveh es requerido.');
+        err.statusCode = 400;
+        err.isOperational = true;
+        throw err;
+    }
+
+    const numericYear = Number(year);
+    const cacheKey = `catalog_brands_${numericYear}`;
+
+    const cached = getFromCache(cacheKey);
+    if (cached) return cached;
+
+    const result = await Valrep.getBrands({ anoveh: numericYear });
+
+    if (result.error) {
+        const err = new Error(result.error);
+        err.statusCode = 500;
+        err.isOperational = true;
+        throw err;
+    }
+
+    setInCache(cacheKey, result.data);
+    return result.data;
+};
+
+export const getModels = async ({ codmarca, anoveh } = {}) => {
+    const brand = normalizeParam(codmarca);
+    const year = normalizeParam(anoveh);
+    const cacheKey = year
+        ? `catalog_models_${brand}_${year}`
+        : `catalog_models_${brand}_all`;
+
+    const cached = getFromCache(cacheKey);
+    if (cached) return cached;
+
+    const result = await Valrep.getModels({
+        codmarca: brand,
+        anoveh: year ? Number(year) : null,
+    });
+
+    if (result.error) {
+        const err = new Error(result.error);
+        err.statusCode = 500;
+        err.isOperational = true;
+        throw err;
+    }
+
+    setInCache(cacheKey, result.data);
+    return result.data;
+};
+
+export const getVersions = async ({ codmarca, codmodelo, anoveh } = {}) => {
+    const brand = normalizeParam(codmarca);
+    const model = normalizeParam(codmodelo);
+    const year = normalizeParam(anoveh);
+    const cacheKey = year
+        ? `catalog_versions_${brand}_${model}_${year}`
+        : `catalog_versions_${brand}_${model}_all`;
+
+    const cached = getFromCache(cacheKey);
+    if (cached) return cached;
+
+    const result = await Valrep.getVersions({
+        codmarca: brand,
+        codmodelo: model,
+        anoveh: year ? Number(year) : null,
+    });
+
+    if (result.error) {
+        const err = new Error(result.error);
+        err.statusCode = 500;
+        err.isOperational = true;
+        throw err;
+    }
+
+    setInCache(cacheKey, result.data);
+    return result.data;
+};
+
 export default {
     getCountries,
     getStates,
@@ -215,5 +303,8 @@ export default {
     getParents,
     getFuneralParents,
     getQuestions,
-    getEnfermedades
+    getEnfermedades,
+    getBrands,
+    getModels,
+    getVersions
 };

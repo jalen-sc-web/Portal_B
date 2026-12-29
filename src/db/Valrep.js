@@ -154,6 +154,97 @@ const getEnfermedades = async () => {
   return executeCatalogQuery(query, {});
 };
 
+const getBrands = async ({ anoveh } = {}) => {
+  if (anoveh === undefined || anoveh === null || String(anoveh).trim() === '') {
+    return { error: 'El parametro anoveh es requerido.', data: [] };
+  }
+
+  const query = `
+    SELECT DISTINCT
+           MV.CODMARCA,
+           MV.DESCMARCA,
+           CAV.ANOVEH
+      FROM ${acselTable('"MARCA_VEH"')} MV
+      JOIN ${acselTable('"COSTO_ANO_VEH"')} CAV
+        ON MV.CODMARCA = CAV.CODMARCA
+     WHERE CAV.ANOVEH = :anoveh
+     ORDER BY 1, 2, 3
+  `;
+
+  return executeCatalogQuery(query, { anoveh: Number(anoveh) });
+};
+
+const getModels = async ({ codmarca, anoveh } = {}) => {
+  if (!codmarca || anoveh === undefined || anoveh === null || String(anoveh).trim() === '') {
+    return { error: 'Los parametros codmarca y anoveh son requeridos.', data: [] };
+  }
+
+  const query = `
+    SELECT DISTINCT
+           MV.CODMARCA,
+           MV.CODMODELO,
+           MV.DESCMODELO,
+           CAV.ANOVEH
+      FROM ${acselTable('"MODELO_VEH"')} MV
+      JOIN ${acselTable('"COSTO_ANO_VEH"')} CAV
+        ON MV.CODMARCA  = CAV.CODMARCA
+       AND MV.CODMODELO = CAV.CODMODELO
+     WHERE MV.CODMARCA = :codmarca
+       AND CAV.ANOVEH  = :anoveh
+     ORDER BY 1, 2, 3, 4
+  `;
+
+  return executeCatalogQuery(query, {
+    codmarca: String(codmarca).trim(),
+    anoveh: Number(anoveh),
+  });
+};
+
+const getVersions = async ({ codmarca, codmodelo, anoveh } = {}) => {
+  if (
+    !codmarca ||
+    !codmodelo ||
+    anoveh === undefined ||
+    anoveh === null ||
+    String(anoveh).trim() === ''
+  ) {
+    return {
+      error: 'Los parametros codmarca, codmodelo y anoveh son requeridos.',
+      data: [],
+    };
+  }
+
+  const query = `
+    SELECT DISTINCT
+           MV.CODMARCA,
+           MV.CODMODELO,
+           MV.CODVERSION,
+           MV.DESCVERSION
+           || ' - '
+           || MV.DESCMOTOR
+           || ' - '
+           || DECODE(MV.DESCTRANSMISION, 'A', 'Automático', 'Sincrónico') AS DESCVERSION,
+           CAV.ANOVEH
+      FROM ${acselTable('"MOD_VEH_VER"')} MV
+      JOIN ${acselTable('"COSTO_ANO_VEH"')} CAV
+        ON MV.CODMARCA   = CAV.CODMARCA
+       AND MV.CODMODELO  = CAV.CODMODELO
+       AND MV.CODVERSION = CAV.CODVERSION
+     WHERE MV.CODMARCA  = :codmarca
+       AND MV.CODMODELO = :codmodelo
+       AND CAV.ANOVEH   = :anoveh
+       -- Se excluyen motos y autobuses
+       -- AND MV.CLASEVEH NOT IN ('000020')
+     ORDER BY 1, 2, 3, 4, 5
+  `;
+
+  return executeCatalogQuery(query, {
+    codmarca: String(codmarca).trim(),
+    codmodelo: String(codmodelo).trim(),
+    anoveh: Number(anoveh),
+  });
+};
+
 export default {
   getCountry,
   getState,
@@ -163,5 +254,8 @@ export default {
   getParent,
   getFuneralParent,
   getQuestions,
-  getEnfermedades
+  getEnfermedades,
+  getBrands,
+  getModels,
+  getVersions
 };

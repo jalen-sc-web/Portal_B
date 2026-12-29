@@ -124,6 +124,65 @@ const getEnfermedades = async (req, res, next) => {
     }
 };
 
+const getBrands = async (req, res, next) => {
+    try {
+        const params = { ...req.query, ...req.body };
+        const data = await valrepService.getBrands(params);
+        return res.status(200).json({
+            status: true,
+            data,
+            message: "Marcas obtenidas exitosamente."
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+const getModels = async (req, res, next) => {
+    try {
+        const params = { ...req.query, ...req.body };
+        const codmarca = params.codmarca ?? params.marca;
+        if (!codmarca) {
+            return res.status(400).json({
+                status: false,
+                data: [],
+                message: "El parametro codmarca es requerido."
+            });
+        }
+        const data = await valrepService.getModels({ ...params, codmarca });
+        return res.status(200).json({
+            status: true,
+            data,
+            message: "Modelos obtenidos exitosamente."
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+const getVersions = async (req, res, next) => {
+    try {
+        const params = { ...req.query, ...req.body };
+        const codmarca = params.codmarca ?? params.marca;
+        const codmodelo = params.codmodelo ?? params.modelo;
+        if (!codmarca || !codmodelo) {
+            return res.status(400).json({
+                status: false,
+                data: [],
+                message: "Los parametros codmarca y codmodelo son requeridos."
+            });
+        }
+        const data = await valrepService.getVersions({ ...params, codmarca, codmodelo });
+        return res.status(200).json({
+            status: true,
+            data,
+            message: "Versiones obtenidas exitosamente."
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
 export default {
     getCountry,
     getState,
@@ -133,5 +192,8 @@ export default {
     getParent,
     getFuneralParent,
     getQuestions,
-    getEnfermedades
+    getEnfermedades,
+    getBrands,
+    getModels,
+    getVersions
 };
