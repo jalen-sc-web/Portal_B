@@ -1,5 +1,12 @@
 import Portal from "../db/Portal.js";
 import { buildPasarelaUrl } from "./emision/emisionService.js";
+import { isReceiptPaid } from "./emision/config/paymentVerification.config.js";
+import {
+  createQuoteResumeLink,
+  verifyQuoteResumeToken,
+  isQuoteExpired,
+  getQuoteValidityDays,
+} from "./quoteResumeToken.js";
 
 export const getOwnerDetails = async ({ tipoid, numid, dvid }) => {
   if (!tipoid || !numid) {
@@ -761,7 +768,17 @@ export const saveQuoteDetails = async ({
   });
 
   const result = await Portal.saveQuote(quotePayload);
-  return handleSaveQuoteResult(result);
+  const response = handleSaveQuoteResult(result);
+  if (response.success && response.data?.codCoti) {
+    const resumeLink = createQuoteResumeLink({
+      codCoti: response.data.codCoti,
+      codProd,
+      email,
+    });
+    response.data.resumeToken = resumeLink.token;
+    response.data.resumeUrl = resumeLink.url;
+  }
+  return response;
 };
 
 export const saveFuneralQuoteDetails = async ({
@@ -794,7 +811,17 @@ export const saveFuneralQuoteDetails = async ({
   });
   console.log("Payload para guardar cotización funeraria:", quotePayload);
   const result = await Portal.saveFuneralQuote(quotePayload);
-  return handleSaveQuoteResult(result);
+  const response = handleSaveQuoteResult(result);
+  if (response.success && response.data?.codCoti) {
+    const resumeLink = createQuoteResumeLink({
+      codCoti: response.data.codCoti,
+      codProd: "1010",
+      email,
+    });
+    response.data.resumeToken = resumeLink.token;
+    response.data.resumeUrl = resumeLink.url;
+  }
+  return response;
 };
 
 export const getQuoteDetails = async ({ codCoti }) => {
@@ -886,6 +913,80 @@ export const emitPolicyDetails = async (payload) => {
     })),
   };
 
+  // Verificar idempotencia y vencimiento antes de emitir en el core
+  if (typeof Portal.getQuoteHeaderByCodCoti === "function") {
+    const headerRes = await Portal.getQuoteHeaderByCodCoti(Number(codCoti));
+    const header = headerRes?.data || null;
+
+    if (header?.IDEPOL != null) {
+      const policyRes =
+        typeof Portal.getPolicyReceiptInfoByIdepol === "function"
+          ? await Portal.getPolicyReceiptInfoByIdepol(header.IDEPOL)
+          : { data: null };
+      const policy = policyRes?.data || null;
+      const stspol = policy?.STSPOL ?? null;
+      const isVal = String(stspol || "").trim().toUpperCase() === "VAL";
+      const isPaid =
+        String(header.STSCOT || "").trim().toUpperCase() === "EMI" ||
+        isReceiptPaid(policy?.STSREC);
+      const activada = !isVal;
+      const enRevision = isVal && !isPaid;
+      const codProdHeader = String(
+        header.CODPROD || normalizedPayload.cotizacion.codprod || "1007",
+      );
+      const numRecibo =
+        policy?.NUMREC != null
+          ? `${policy.CODREC || codProdHeader}-${policy.REC_CODOFIEMI || policy.CODOFIEMI || "100101"}-${policy.NUMREC}`
+          : policy?.NUMPOL != null
+            ? `${codProdHeader}-${policy.CODOFIEMI || "100101"}-${policy.NUMPOL}`
+            : `POL-${header.IDEPOL}`;
+      const montoRecibo = Number(policy?.MTOMONEDA ?? header.PRIMA ?? 0);
+
+      return {
+        success: true,
+        data: {
+          codCoti: Number(codCoti),
+          idepol: Number(header.IDEPOL),
+          numfinanc: null,
+          numpolFull: policy?.NUMPOL != null ? String(policy.NUMPOL) : null,
+          numpol: policy?.NUMPOL ?? null,
+          numpolArmado: policy?.NUMPOL != null ? String(policy.NUMPOL) : null,
+          ideop: null,
+          stspol,
+          activada,
+          enRevision,
+          reutilizada: true,
+          pagoUrl:
+            enRevision || isPaid
+              ? null
+              : buildPasarelaUrl({
+                  numRecibo,
+                  montoRecibo,
+                  referencia:
+                    header.CODCOTI_REF || `${codProdHeader}-${codCoti}`,
+                  codEmi: header.IDEPOL,
+                  tipoid: policy?.TIPOID || payload.titular?.tipoid || "V",
+                  numid: policy?.NUMID || payload.titular?.numid || "",
+                }),
+          cuadro: null,
+        },
+        message: "La cotización ya posee una póliza emitida.",
+      };
+    }
+
+    if (
+      header &&
+      isQuoteExpired({ stscot: header.STSCOT, fechaCrea: header.FECHACREA })
+    ) {
+      const error = new Error(
+        `La cotización se encuentra vencida (supera los ${getQuoteValidityDays()} días de validez) y no puede ser emitida.`,
+      );
+      error.statusCode = 400;
+      error.isOperational = true;
+      throw error;
+    }
+  }
+
   const result = await Portal.emitPolicy(normalizedPayload);
 
   if (result.permissionError) {
@@ -934,8 +1035,8 @@ export const emitPolicyDetails = async (payload) => {
           data.codCotiRef ||
           `${normalizedPayload.cotizacion.codprod || "1007"}-${codCoti}`,
         codEmi: idepol,
-        tipoid: payload.titular.tipoid,
-        numid: payload.titular.numid,
+        tipoid: payload.titular?.tipoid,
+        numid: payload.titular?.numid,
       });
 
   if (result.data?.idepol != null) {
@@ -993,6 +1094,169 @@ export const getFuneralQuoteDetails = async ({ codCoti }) => {
   };
 };
 
+export const getQuoteForResume = async (token) => {
+  const validityDays = getQuoteValidityDays();
+  const verified = verifyQuoteResumeToken(token);
+
+  if (!verified.valid) {
+    if (verified.reason === "EXPIRED") {
+      return {
+        resumeState: "EXPIRED",
+        emittable: false,
+        validityDays,
+        quote: null,
+        emission: null,
+        message: `El enlace de esta cotización ha vencido (validez de ${validityDays} días) y ya no puede ser emitida. Por favor genera una nueva cotización.`,
+      };
+    }
+    return {
+      resumeState: "INVALID_TOKEN",
+      emittable: false,
+      validityDays,
+      quote: null,
+      emission: null,
+      message: "El enlace de cotización no es válido.",
+    };
+  }
+
+  const result = await Portal.getAnyQuoteById(verified.payload.codCoti);
+  if (!result?.found || !result?.data) {
+    return {
+      resumeState: "INVALID_TOKEN",
+      emittable: false,
+      validityDays,
+      quote: null,
+      emission: null,
+      message: "No se encontró la cotización asociada a este enlace.",
+    };
+  }
+
+  const quote = result.data;
+  const stscot = String(quote.stscot || "VAL").trim().toUpperCase();
+  const idepol = quote.idepol ?? null;
+  const codProd = String(quote.codProd || "");
+  const producto = codProd === "1010" ? "Servicios Funerarios" : "Salud HCM";
+  const quoteSummary = {
+    codCoti: quote.codCoti,
+    codCotiRef: quote.codCotiRef,
+    codProd,
+    nombrePlan:
+      quote.hcmPlan?.nombrePlan || quote.funPlan?.nombrePlan || null,
+    fechaCrea: quote.fechaCrea || null,
+    stscot,
+  };
+
+  if (idepol != null) {
+    const policyRes =
+      typeof Portal.getPolicyReceiptInfoByIdepol === "function"
+        ? await Portal.getPolicyReceiptInfoByIdepol(idepol)
+        : { data: null };
+    const policy = policyRes?.data || null;
+    const numRecibo =
+      policy?.NUMREC != null
+        ? `${policy.CODREC || codProd || "POL"}-${policy.REC_CODOFIEMI || policy.CODOFIEMI || "100101"}-${policy.NUMREC}`
+        : policy?.NUMPOL != null
+          ? `${codProd || "POL"}-${policy.CODOFIEMI || "100101"}-${policy.NUMPOL}`
+          : `POL-${idepol}`;
+    const rawMonto = policy?.MTOMONEDA ?? quote.prima ?? null;
+    const montoRecibo = rawMonto != null ? Number(rawMonto) : null;
+    const codMoneda = policy?.CODMONEDA;
+    const moneda = !codMoneda || codMoneda === "DL" ? "USD" : codMoneda;
+    const baseEmission = {
+      codEmi: quote.codCoti,
+      codCoti: quote.codCoti,
+      codCotiRef: quote.codCotiRef,
+      codProd,
+      producto,
+      idepol: Number(idepol),
+      numpol: policy?.NUMPOL ?? null,
+      numRecibo,
+      montoRecibo,
+      moneda,
+      numid: policy?.NUMID ? String(policy.NUMID) : "",
+      modoEmision: "ORACLE",
+      reutilizada: true,
+    };
+
+    if (stscot === "EMI" || isReceiptPaid(policy?.STSREC)) {
+      return {
+        resumeState: "ALREADY_PAID",
+        emittable: false,
+        validityDays,
+        quote: quoteSummary,
+        emission: {
+          ...baseEmission,
+          estatus: "PAG",
+          estatusLabel: "Pagado",
+          pagoUrl: null,
+        },
+        message:
+          "Esta cotización ya fue emitida y su pago se encuentra confirmado.",
+      };
+    }
+
+    if (String(policy?.STSPOL || "").trim().toUpperCase() === "VAL") {
+      return {
+        resumeState: "IN_REVIEW",
+        emittable: false,
+        validityDays,
+        quote: quoteSummary,
+        emission: {
+          ...baseEmission,
+          estatus: "PRO",
+          estatusLabel: "En proceso",
+          pagoUrl: null,
+        },
+        message:
+          "Tu solicitud ya fue registrada y se encuentra en revisión por suscripción.",
+      };
+    }
+
+    return {
+      resumeState: "PENDING_PAYMENT",
+      emittable: false,
+      validityDays,
+      quote: quoteSummary,
+      emission: {
+        ...baseEmission,
+        estatus: "PEP",
+        estatusLabel: "Pendiente de pago",
+        pagoUrl: buildPasarelaUrl({
+          numRecibo,
+          montoRecibo,
+          referencia: quote.codCotiRef,
+          codEmi: quote.codCoti,
+          tipoid: policy?.TIPOID || "V",
+          numid: policy?.NUMID || "",
+        }),
+      },
+      message: "Tu póliza ya fue emitida y está pendiente de pago.",
+    };
+  }
+
+  if (isQuoteExpired({ stscot, fechaCrea: quote.fechaCrea, validityDays })) {
+    return {
+      resumeState: "EXPIRED",
+      emittable: false,
+      validityDays,
+      quote: quoteSummary,
+      emission: null,
+      message: `Esta cotización se encuentra vencida (supera los ${validityDays} días de validez) y no puede ser emitida. Por favor genera una nueva cotización.`,
+    };
+  }
+
+  return {
+    resumeState: "READY_TO_EMIT",
+    emittable: true,
+    validityDays,
+    quote,
+    emission: null,
+    message: "Cotización vigente lista para continuar con la emisión.",
+  };
+};
+
+export { createQuoteResumeLink };
+
 export default {
   getOwnerDetails,
   getFullRateDetails,
@@ -1002,4 +1266,6 @@ export default {
   getQuoteDetails,
   emitPolicyDetails,
   getFuneralQuoteDetails,
+  getQuoteForResume,
+  createQuoteResumeLink,
 };

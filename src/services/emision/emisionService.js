@@ -6,6 +6,7 @@ import { buildEmissionPayload, cleanDigits } from "./emisionPayload.js";
 import paymentVerifier from "./paymentVerifier.js";
 import { isReceiptPaid } from "./config/paymentVerification.config.js";
 import { PRODUCTS, resolveProduct } from "./productRegistry.js";
+import { isQuoteExpired, getQuoteValidityDays } from "../quoteResumeToken.js";
 
 const STATUS_LABELS = {
   PEP: "Pendiente de pago",
@@ -98,6 +99,82 @@ export const emitir = async (body = {}) => {
     throw opError(
       quoteRes?.message || "No se encontró la cotización especificada para emitir.",
       404,
+    );
+  }
+
+  // 1.1 Verificar idempotencia y vencimiento (10 días por defecto)
+  const headerRes =
+    typeof PortalDB.getQuoteHeaderByCodCoti === "function"
+      ? await PortalDB.getQuoteHeaderByCodCoti(codCoti)
+      : null;
+  const header = headerRes?.data || null;
+  const existingIdepol = header?.IDEPOL ?? quoteRes.data?.idepol ?? null;
+  const stscot = header?.STSCOT ?? quoteRes.data?.stscot;
+  const fechaCrea = header?.FECHACREA ?? quoteRes.data?.fechaCrea;
+
+  if (existingIdepol != null) {
+    const policyRes =
+      typeof PortalDB.getPolicyReceiptInfoByIdepol === "function"
+        ? await PortalDB.getPolicyReceiptInfoByIdepol(existingIdepol)
+        : { data: null };
+    const policy = policyRes?.data || null;
+    const referencia =
+      header?.CODCOTI_REF ||
+      quoteRes.data?.codCotiRef ||
+      `${product.codProd}-${codCoti}`;
+    const isPaid =
+      String(stscot || "").trim().toUpperCase() === "EMI" ||
+      isReceiptPaid(policy?.STSREC);
+    const isValPending =
+      !isPaid && String(policy?.STSPOL || "").trim().toUpperCase() === "VAL";
+    const estatus = isPaid ? "PAG" : isValPending ? "PRO" : "PEP";
+    const numRecibo =
+      policy?.NUMREC != null
+        ? `${policy.CODREC || product.codProd}-${policy.REC_CODOFIEMI || policy.CODOFIEMI || "100101"}-${policy.NUMREC}`
+        : policy?.NUMPOL != null
+          ? `${product.codProd}-${policy.CODOFIEMI || "100101"}-${policy.NUMPOL}`
+          : `POL-${existingIdepol}`;
+    const montoRecibo = Number(
+      policy?.MTOMONEDA ?? header?.PRIMA ?? quoteRes.data?.prima ?? 0,
+    );
+    const codMoneda = policy?.CODMONEDA;
+    const moneda = !codMoneda || codMoneda === "DL" ? "USD" : codMoneda;
+
+    return {
+      codEmi: codCoti,
+      codCoti,
+      codCotiRef: referencia,
+      codProd: product.codProd,
+      producto: product.label,
+      estatus,
+      estatusLabel: STATUS_LABELS[estatus] || estatus,
+      idepol: Number(existingIdepol),
+      numpol: policy?.NUMPOL ?? null,
+      ideop: null,
+      stspol: policy?.STSPOL ?? null,
+      numRecibo,
+      montoRecibo,
+      moneda,
+      pagoUrl:
+        estatus === "PEP"
+          ? buildPasarelaUrl({
+              numRecibo,
+              montoRecibo,
+              referencia,
+              codEmi: codCoti,
+              tipoid: policy?.TIPOID || body?.tipoid || "V",
+              numid: policy?.NUMID || body?.numid || "",
+            })
+          : null,
+      modoEmision: "ORACLE",
+      reutilizada: true,
+    };
+  }
+
+  if (isQuoteExpired({ stscot, fechaCrea })) {
+    throw opError(
+      `La cotización se encuentra vencida (supera los ${getQuoteValidityDays()} días de validez) y no puede ser emitida.`,
+      400,
     );
   }
 

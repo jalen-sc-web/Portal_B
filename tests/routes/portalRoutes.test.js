@@ -10,7 +10,8 @@ vi.mock('../../src/services/portalService.js', () => ({
     saveQuoteDetails: vi.fn(),
     saveFuneralQuoteDetails: vi.fn(),
     getQuoteDetails: vi.fn(),
-    getFuneralQuoteDetails: vi.fn()
+    getFuneralQuoteDetails: vi.fn(),
+    getQuoteForResume: vi.fn()
   }
 }));
 
@@ -163,5 +164,23 @@ describe('Portal Routes - Rutas de Consulta de Titulares Acsel (HTTP)', () => {
     expect(res.status).toBe(201);
     expect(res.body.status).toBe(true);
     expect(res.body.data.codCotiRef).toBe('1010-205');
+  });
+
+  test('[C007-PORT] Debería retornar HTTP 200 con el estado de la cotización en GET /quotes/resume/:token', async () => {
+    portalService.getQuoteForResume.mockResolvedValue({
+      resumeState: 'READY_TO_EMIT',
+      emittable: true,
+      validityDays: 10,
+      quote: { codCoti: 90, codCotiRef: '1007-90', codProd: '1007' },
+      emission: null,
+      message: 'Cotización vigente lista para continuar con la emisión.'
+    });
+
+    const res = await request(app).get('/apixportal/api/v1/portal/quotes/resume/sample-jwt-token');
+
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe(true);
+    expect(res.body.data.resumeState).toBe('READY_TO_EMIT');
+    expect(portalService.getQuoteForResume).toHaveBeenCalledWith('sample-jwt-token');
   });
 });

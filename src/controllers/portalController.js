@@ -342,6 +342,21 @@ const getFuneralQuote = async (req, res, next) => {
   }
 };
 
+const resumeQuoteByToken = async (req, res, next) => {
+  try {
+    const { token } = req.params;
+    const result = await portalService.getQuoteForResume(token);
+
+    return res.status(200).json({
+      status: result.resumeState !== "INVALID_TOKEN",
+      data: result,
+      message: result.message,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 export default {
   getOwner,
   getFullRate,
@@ -350,6 +365,6 @@ export default {
   getQuote,
   emitPolicy,
   saveFuneralQuote,
-  getQuote,
   getFuneralQuote,
+  resumeQuoteByToken,
 };

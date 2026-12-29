@@ -823,6 +823,85 @@ export const openApiSpec = {
         },
       },
     },
+    "/apixportal/api/v1/portal/quotes/resume/{token}": {
+      get: {
+        tags: ["Cotizaciones"],
+        summary: "Consultar cotización para retomar emisión mediante token firmado (10 días)",
+        description:
+          "Valida un token JWT con propósito `quote_emission` (TTL por defecto de 10 días), resuelve automáticamente el producto (Salud HCM `1007` o Servicios Funerarios `1010`), verifica vencimiento (>10 días o `STSCOT = VEN`) y retorna el estado exacto del ciclo de vida en `data.resumeState` (`READY_TO_EMIT`, `EXPIRED`, `INVALID_TOKEN`, `IN_REVIEW`, `PENDING_PAYMENT`, `ALREADY_PAID`). Endpoint público con rate limit de 30 req / 15 min por IP.",
+        parameters: [
+          {
+            name: "token",
+            in: "path",
+            required: true,
+            description:
+              "Token JWT firmado retornado en `data.resumeToken` al guardar la cotización (o generado por `createQuoteResumeLink`).",
+            schema: {
+              type: "string",
+              example: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+            },
+          },
+        ],
+        responses: {
+          200: {
+            description:
+              "Estado de la cotización evaluado correctamente. Revisar `data.resumeState` y `data.emittable` (`status` es `false` únicamente para `INVALID_TOKEN`).",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    status: { type: "boolean", example: true },
+                    data: {
+                      type: "object",
+                      properties: {
+                        resumeState: {
+                          type: "string",
+                          enum: [
+                            "READY_TO_EMIT",
+                            "EXPIRED",
+                            "INVALID_TOKEN",
+                            "IN_REVIEW",
+                            "PENDING_PAYMENT",
+                            "ALREADY_PAID",
+                          ],
+                          example: "READY_TO_EMIT",
+                        },
+                        emittable: { type: "boolean", example: true },
+                        validityDays: { type: "integer", example: 10 },
+                        quote: {
+                          type: "object",
+                          nullable: true,
+                          description:
+                            "Datos completos de la cotización en `READY_TO_EMIT` o resumen mínimo en `EXPIRED`, `IN_REVIEW`, `PENDING_PAYMENT` y `ALREADY_PAID`.",
+                        },
+                        emission: {
+                          type: "object",
+                          nullable: true,
+                          description:
+                            "Resumen de emisión/recibo cuando la cotización ya posee `IDEPOL` (`IN_REVIEW`, `PENDING_PAYMENT`, `ALREADY_PAID`).",
+                        },
+                        message: {
+                          type: "string",
+                          example: "Cotización vigente lista para continuar con la emisión.",
+                        },
+                      },
+                    },
+                    message: {
+                      type: "string",
+                      example: "Cotización vigente lista para continuar con la emisión.",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          429: {
+            description: "Límite de tasa excedido (30 req / 15 min por IP).",
+          },
+        },
+      },
+    },
     "/apixportal/api/v1/emision/config": {
       get: {
         tags: ["Emisión y Pagos"],
@@ -841,7 +920,7 @@ export const openApiSpec = {
         tags: ["Emisión y Pagos"],
         summary: "Emitir póliza web a partir de una cotización",
         description:
-          "Genera la emisión (MOCK o ORACLE) a partir de una cotización existente en WEBPORTAL y retorna el recibo pendiente de pago junto con la URL de pasarela.",
+          "Genera la emisión (MOCK o ORACLE) a partir de una cotización existente en WEBPORTAL y retorna el recibo pendiente de pago junto con la URL de pasarela. Es idempotente: si la cotización ya posee `IDEPOL`, retorna la emisión existente con `reutilizada: true` sin duplicar la póliza.",
         requestBody: {
           required: true,
           content: {
@@ -889,7 +968,7 @@ export const openApiSpec = {
         },
         responses: {
           201: { description: "Emisión registrada con recibo pendiente de pago." },
-          400: { description: "Datos de entrada inválidos o producto no habilitado." },
+          400: { description: "Datos de entrada inválidos, producto no habilitado o cotización vencida (>10 días)." },
           404: { description: "Cotización no encontrada." },
           422: { description: "Rechazo de negocio desde el core (ORA-20xxx)." },
           501: { description: "Procedure del core aún configurado como placeholder." },

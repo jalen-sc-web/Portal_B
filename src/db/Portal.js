@@ -752,7 +752,7 @@ const getQuoteFromTables = async ({
     const prodCondition = codProdFilter ? " AND CODPROD = :codProdFilter" : "";
     const queryCotizacion = `
             SELECT CODCOTI, CODCOTI_REF, CODPROD, NOMBRE_ASEG, TELEFONO, EMAIL, PRIMA, SUMA_ASEG,
-                   CODINTER, CODOFIEMI, CODUSUCREA
+                   CODINTER, CODOFIEMI, STSCOT, FECHACREA, CODUSUCREA, IDEPOL
             FROM ${portalTable("COTIZACIONES")}
             WHERE CODCOTI = :codCoti${prodCondition}
         `;
@@ -906,6 +906,9 @@ const getQuoteFromTables = async ({
       codInter: coti.CODINTER || "000001",
       codOfiEmi: coti.CODOFIEMI || "100101",
       codUsuCrea: coti.CODUSUCREA || "PORTALASEG",
+      stscot: coti.STSCOT || "VAL",
+      fechaCrea: coti.FECHACREA || null,
+      idepol: coti.IDEPOL ?? null,
 
       ...(includeFunPlanAlias ? { funPlan: mappedPlan } : {}),
       hcmPlan: mappedPlan,
@@ -2069,6 +2072,80 @@ const enqueuePolicyReport = async (
   };
 };
 
+const getQuoteHeaderByCodCoti = async (codCoti) => {
+  if (!codCoti || isNaN(Number(codCoti))) {
+    return { found: false, data: null };
+  }
+  let connection;
+  try {
+    connection = await getPortalConnection();
+    const sql = `
+      SELECT CODCOTI, CODCOTI_REF, CODPROD, NOMBRE_ASEG, TELEFONO, EMAIL,
+             PRIMA, SUMA_ASEG, CODINTER, CODOFIEMI, STSCOT, FECHACREA,
+             CODUSUCREA, IDEPOL
+      FROM ${portalTable("COTIZACIONES")}
+      WHERE CODCOTI = :codCoti
+    `;
+    const result = await connection.execute(
+      sql,
+      { codCoti: Number(codCoti) },
+      { outFormat: oracledb.OUT_FORMAT_OBJECT },
+    );
+    const row = result.rows?.[0] || null;
+    return { found: Boolean(row), data: row };
+  } catch (err) {
+    logger.error(
+      "Error en base de datos al consultar cabecera de cotización",
+      "PortalDB.getQuoteHeaderByCodCoti",
+      { codCoti, error: serializeError(err) },
+    );
+    return {
+      found: false,
+      data: null,
+      error: "Error en base de datos al consultar cabecera de cotización.",
+      rawError: err,
+    };
+  } finally {
+    if (connection) {
+      try {
+        await connection.close();
+      } catch (closeErr) {
+        logger.error(
+          "Error al cerrar conexión WebPortal en getQuoteHeaderByCodCoti",
+          "PortalDB.getQuoteHeaderByCodCoti",
+          { error: serializeError(closeErr) },
+        );
+      }
+    }
+  }
+};
+
+const getAnyQuoteById = async (codCoti) => {
+  const headerRes = await getQuoteHeaderByCodCoti(codCoti);
+  if (headerRes.error) {
+    const err = new Error(
+      headerRes.error,
+      headerRes.rawError ? { cause: headerRes.rawError } : undefined,
+    );
+    err.statusCode = 500;
+    err.isOperational = true;
+    throw err;
+  }
+  if (!headerRes.found || !headerRes.data) {
+    return {
+      found: false,
+      data: null,
+      message: "No se encontró la cotización especificada.",
+    };
+  }
+
+  const codProd = String(headerRes.data.CODPROD || "");
+  if (codProd === "1010") {
+    return getFuneralQuoteById({ codCoti });
+  }
+  return getQuoteById({ codCoti });
+};
+
 const getQuoteById = async ({ codCoti }) => {
   return getQuoteFromTables({
     codCoti,
@@ -2147,7 +2224,7 @@ const getEmittedQuoteByCodCoti = async (idepol) => {
     logger.error(
       "Error en base de datos al consultar la emisión",
       "PortalDB.getEmittedQuoteByCodCoti",
-      { codCoti, error: serializeError(err) },
+      { idepol, error: serializeError(err) },
     );
     return {
       success: false,
@@ -2373,6 +2450,8 @@ export default {
   getFuneralRate,
   saveQuote,
   getQuoteById,
+  getQuoteHeaderByCodCoti,
+  getAnyQuoteById,
   emitPolicy,
   saveFuneralQuote,
   getFuneralQuoteById,
