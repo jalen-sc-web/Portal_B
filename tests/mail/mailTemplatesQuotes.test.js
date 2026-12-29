@@ -66,7 +66,7 @@ describe("Mail Templates - Cotizaciones", () => {
     expect(payload.html).not.toContain("<img src=x");
     expect(payload.html).not.toContain("adjuntamos el detalle en PDF");
     expect(payload.text).toContain("USD 315.00");
-    expect(payload.text).not.toContain("Adjuntamos el detalle");
+    expect(payload.text).not.toContain("adjuntamos el detalle en PDF");
     expect(payload.attachments).toHaveLength(1);
     expect(payload.attachments[0]).toMatchObject({
       cid: LOGO_CID,
@@ -95,7 +95,7 @@ describe("Mail Templates - Cotizaciones", () => {
     expect(res.sent).toBe(true);
     const payload = sendMailMock.mock.calls[0][0];
     expect(payload.html).toContain("adjuntamos el detalle en PDF");
-    expect(payload.text).toContain("Adjuntamos el detalle");
+    expect(payload.text).toContain("adjuntamos el detalle en PDF");
     expect(payload.attachments).toHaveLength(2);
     expect(payload.attachments[0]).toEqual({
       filename: "cotizacion-1007-1124.pdf",
@@ -174,10 +174,12 @@ describe("Mail Templates - Cotizaciones", () => {
     expect(payload.html).toContain("1 día");
     expect(payload.html).toContain("3.000$ &lt;FAMILIAR&gt;");
     expect(payload.html).toContain(`src="cid:${LOGO_CID}"`);
-    expect(payload.text).toContain("Servicios Funerarios (2 cotizaciones):");
-    expect(payload.text).toContain("Salud HCM (1 cotización):");
+    expect(payload.text).toContain("Servicios Funerarios");
+    expect(payload.text).toContain("2 cotizaciones");
+    expect(payload.text).toContain("Salud HCM");
+    expect(payload.text).toContain("1 cotización");
     expect(payload.text).toContain("martes, 29 de diciembre de 2026");
-    expect(payload.text).toContain("Emitir: http://localhost:4200/portal/emitir/h1");
+    expect(payload.text).toContain("http://localhost:4200/portal/emitir/h1");
     expect(payload.attachments).toHaveLength(1);
 
     const funIdx = payload.html.indexOf("Servicios Funerarios");

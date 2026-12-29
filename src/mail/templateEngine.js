@@ -13,6 +13,64 @@ const HTML_ESCAPE_MAP = {
 
 const templateCache = new Map();
 
+const decodeHtmlEntities = (value) =>
+  String(value || "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&middot;/gi, "·")
+    .replace(/&copy;/gi, "©")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&amp;/gi, "&");
+
+export const htmlToPlainText = (html) => {
+  if (!html) return "";
+
+  let cleaned = String(html)
+    .replace(/<head[\s\S]*?<\/head>/gi, "")
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(
+      /<div[^>]*style="[^"]*display\s*:\s*none[^"]*"[^>]*>[\s\S]*?<\/div>/gi,
+      "",
+    );
+
+  cleaned = cleaned.replace(
+    /<a\b[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi,
+    (_match, rawHref, rawLabel) => {
+      const href = decodeHtmlEntities(rawHref).trim();
+      const label = decodeHtmlEntities(rawLabel.replace(/<[^>]+>/g, ""))
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!href) return label;
+      if (!label || label === href) return href;
+      return `${label} (${href})`;
+    },
+  );
+
+  cleaned = cleaned
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(td|th)>/gi, " | ")
+    .replace(/<\/(p|div|h[1-6]|tr|li)>/gi, "\n")
+    .replace(/<[^>]+>/g, "");
+
+  cleaned = decodeHtmlEntities(cleaned);
+
+  return cleaned
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .replace(/[ \t\f\v]+/g, " ")
+        .replace(/\s*\|\s*/g, " | ")
+        .replace(/^(?:\|\s*)+|(?:\s*\|)+$/g, "")
+        .trim(),
+    )
+    .filter((line) => line.length > 0)
+    .join("\n")
+    .trim();
+};
+
 export const escapeHtml = (value) => {
   if (value === null || value === undefined) {
     return "";
@@ -516,6 +574,8 @@ export const renderTemplate = (templateName, data = {}, options = {}) => {
       extension: "txt",
       noCache,
     });
+  } else {
+    text = htmlToPlainText(html);
   }
 
   return { html, text };
@@ -523,6 +583,7 @@ export const renderTemplate = (templateName, data = {}, options = {}) => {
 
 export default {
   escapeHtml,
+  htmlToPlainText,
   clearTemplateCache,
   renderString,
   renderTemplate,

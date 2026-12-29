@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import {
   escapeHtml,
+  htmlToPlainText,
   clearTemplateCache,
   renderString,
   renderTemplate,
@@ -165,5 +166,28 @@ describe("templateEngine - motor de plantillas de correo", () => {
       { templatesDir: tmpDir, layout: false, noCache: true },
     );
     expect(fresh.html).toBe("v2:ok");
+  });
+
+  test("[S008-TPL] debería generar texto plano automáticamente desde HTML cuando no existe .txt", () => {
+    fs.writeFileSync(
+      path.join(tmpDir, "auto-txt.html"),
+      `<!DOCTYPE html><html><head><style>body{color:red;}</style></head><body><div style="display: none;">Preheader oculto</div><h1>Hola &amp; bienvenido</h1><p>Visita <a href="https://ejemplo.com/emitir">Emitir ahora</a> o <a href="https://ejemplo.com">https://ejemplo.com</a>.</p></body></html>`,
+      "utf8",
+    );
+
+    const rendered = renderTemplate(
+      "auto-txt",
+      {},
+      { templatesDir: tmpDir, layout: false },
+    );
+
+    expect(rendered.text).not.toContain("color:red");
+    expect(rendered.text).not.toContain("Preheader oculto");
+    expect(rendered.text).toContain("Hola & bienvenido");
+    expect(rendered.text).toContain("Emitir ahora (https://ejemplo.com/emitir)");
+    expect(rendered.text).toContain("https://ejemplo.com");
+    expect(rendered.text).not.toContain("https://ejemplo.com (https://ejemplo.com)");
+
+    expect(htmlToPlainText("")).toBe("");
   });
 });

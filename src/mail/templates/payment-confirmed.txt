@@ -1,8 +1,0 @@
-Hola {{nombre}},
-
-Confirmamos el pago de tu póliza {{producto}}{{#if codCotiRef}} (Ref. {{codCotiRef}}){{/if}}.
-
-Ya posees una cuenta activa en el Portal del Asegurado; ingresa con tu cédula y tu contraseña habitual en:
-{{loginUrl}}
-
-Seguros Constitución · Tu confianza nos mueve.

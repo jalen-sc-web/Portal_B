@@ -136,10 +136,6 @@ const renderPreviewShellHtml = ({ baseUrl, selectedKey }) => {
         <button type="button" id="btn-dark">Oscuro</button>
       </div>
       <div class="btn-group">
-        <button type="button" id="btn-html" class="active">HTML</button>
-        <button type="button" id="btn-txt">Texto plano</button>
-      </div>
-      <div class="btn-group">
         <span class="group-label">Escala:</span>
         <button type="button" id="btn-scale-100" class="active">100%</button>
         <button type="button" id="btn-scale-85">85%</button>
@@ -164,7 +160,6 @@ const renderPreviewShellHtml = ({ baseUrl, selectedKey }) => {
     (function () {
       const baseUrl = ${safeBaseJson};
       let currentKey = ${safeInitialJson};
-      let currentFormat = 'html';
       let currentTheme = 'light';
       let currentDevice = 'desktop';
       let currentScale = '100';
@@ -177,8 +172,6 @@ const renderPreviewShellHtml = ({ baseUrl, selectedKey }) => {
       const btnMobile = document.getElementById('btn-mobile');
       const btnLight = document.getElementById('btn-light');
       const btnDark = document.getElementById('btn-dark');
-      const btnHtml = document.getElementById('btn-html');
-      const btnTxt = document.getElementById('btn-txt');
       const btnScale100 = document.getElementById('btn-scale-100');
       const btnScale85 = document.getElementById('btn-scale-85');
       const btnReload = document.getElementById('btn-reload');
@@ -186,26 +179,19 @@ const renderPreviewShellHtml = ({ baseUrl, selectedKey }) => {
 
       function buildSrc(bustCache) {
         const params = new URLSearchParams();
-        if (currentFormat === 'txt') {
-          params.set('format', 'txt');
-        } else {
-          params.set('theme', currentTheme);
-        }
+        params.set('theme', currentTheme);
         if (bustCache) params.set('t', String(Date.now()));
-        const qs = params.toString();
-        return baseUrl + '/' + encodeURIComponent(currentKey) + (qs ? '?' + qs : '');
+        return baseUrl + '/' + encodeURIComponent(currentKey) + '?' + params.toString();
       }
 
       function applyShellState() {
         deviceShell.classList.toggle('mobile', currentDevice === 'mobile');
         deviceShell.classList.toggle('scaled', currentScale === '85');
-        mainArea.classList.toggle('dark-canvas', currentTheme === 'dark' && currentFormat === 'html');
+        mainArea.classList.toggle('dark-canvas', currentTheme === 'dark');
         btnDesktop.classList.toggle('active', currentDevice === 'desktop');
         btnMobile.classList.toggle('active', currentDevice === 'mobile');
         btnLight.classList.toggle('active', currentTheme === 'light');
         btnDark.classList.toggle('active', currentTheme === 'dark');
-        btnHtml.classList.toggle('active', currentFormat === 'html');
-        btnTxt.classList.toggle('active', currentFormat === 'txt');
         btnScale100.classList.toggle('active', currentScale === '100');
         btnScale85.classList.toggle('active', currentScale === '85');
         items.forEach(function (el) {
@@ -248,16 +234,6 @@ const renderPreviewShellHtml = ({ baseUrl, selectedKey }) => {
 
       btnDark.addEventListener('click', function () {
         currentTheme = 'dark';
-        updateView(true);
-      });
-
-      btnHtml.addEventListener('click', function () {
-        currentFormat = 'html';
-        updateView(true);
-      });
-
-      btnTxt.addEventListener('click', function () {
-        currentFormat = 'txt';
         updateView(true);
       });
 

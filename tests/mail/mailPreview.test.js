@@ -138,6 +138,8 @@ describe("Mail Preview - Visor local de plantillas", () => {
     expect(shell.text).toContain("Claro");
     expect(shell.text).toContain("Oscuro");
     expect(shell.text).toContain("85%");
+    expect(shell.text).not.toContain("btn-txt");
+    expect(shell.text).not.toContain("Texto plano");
 
     const darkReset = await request(app).get(
       "/dev/mail-preview/password-reset?theme=dark",
