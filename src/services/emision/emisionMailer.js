@@ -307,34 +307,105 @@ export const sendPendingQuotesDigestEmail = async ({
   const safeName = nombre || "Asegurado";
   const formatUsd = (val) =>
     val != null && Number.isFinite(Number(val))
-      ? `USD ${Number(val).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      ? `$${Number(val).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
       : "—";
 
-  const cardsHtml = quotes
-    .map((q) => {
-      const ref = q.codCotiRef || "—";
-      const prod = q.producto || "Seguro";
-      const plan = q.nombrePlan || "Plan cotizado";
-      const daysLabel =
-        q.daysLeft === 1 ? "1 día restante" : `${q.daysLeft ?? validityDays} días restantes`;
+  const formatFechaEs = (fechaCrea) => {
+    if (!fechaCrea) return "";
+    const d = fechaCrea instanceof Date ? fechaCrea : new Date(fechaCrea);
+    if (Number.isNaN(d.getTime())) return "";
+    return new Intl.DateTimeFormat("es-ES", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    }).format(d);
+  };
+
+  // Agrupar cotizaciones por producto (HCM, Servicios Funerarios, etc.)
+  const groups = new Map();
+  for (const q of quotes) {
+    const prodName =
+      q.producto ||
+      (String(q.codProd || "") === "1010"
+        ? "Servicios Funerarios"
+        : "Salud HCM");
+    if (!groups.has(prodName)) {
+      groups.set(prodName, []);
+    }
+    groups.get(prodName).push(q);
+  }
+
+  const sectionsHtml = Array.from(groups.entries())
+    .map(([prodName, items]) => {
+      const countLabel =
+        items.length === 1 ? "1 cotización" : `${items.length} cotizaciones`;
+      const rowsHtml = items
+        .map((q) => {
+          const ref = q.codCotiRef || "—";
+          const plan = q.nombrePlan || "Plan cotizado";
+          const fechaEs = formatFechaEs(q.fechaCrea);
+          const daysVal = q.daysLeft ?? validityDays;
+          const daysLabel = daysVal === 1 ? "1 día" : `${daysVal} días`;
+          return `
+            <tr>
+              <td style="padding: 10px 8px; border-bottom: 1px solid #e3ebf5; font-size: 12px; color: #1e3354; vertical-align: middle;">
+                <div style="font-weight: 700; color: #103a71;">${plan}</div>
+                <div style="font-size: 11px; color: #526077;">Ref. ${ref}${fechaEs ? ` · ${fechaEs}` : ""}</div>
+              </td>
+              <td style="padding: 10px 8px; border-bottom: 1px solid #e3ebf5; font-size: 12px; color: #526077; white-space: nowrap; vertical-align: middle;">
+                ${daysLabel}
+              </td>
+              <td style="padding: 10px 8px; border-bottom: 1px solid #e3ebf5; font-size: 12px; color: #1e3354; text-align: right; white-space: nowrap; vertical-align: middle;">
+                ${formatUsd(q.sumaAseg)}
+              </td>
+              <td style="padding: 10px 8px; border-bottom: 1px solid #e3ebf5; font-size: 12px; font-weight: 700; color: #103a71; text-align: right; white-space: nowrap; vertical-align: middle;">
+                ${formatUsd(q.prima)}
+              </td>
+              <td style="padding: 10px 8px; border-bottom: 1px solid #e3ebf5; text-align: right; white-space: nowrap; vertical-align: middle;">
+                <a href="${q.resumeUrl}" target="_blank" style="display: inline-block; background-color: #103a71; color: #ffffff !important; padding: 7px 14px; border-radius: 6px; text-decoration: none; font-weight: 700; font-size: 11px;">Emitir</a>
+              </td>
+            </tr>
+          `;
+        })
+        .join("\n");
+
       return `
-        <div class="box">
-          <p><strong>${ref}</strong> · ${prod}</p>
-          <p><strong>Plan:</strong> ${plan}</p>
-          <p><strong>Suma asegurada:</strong> ${formatUsd(q.sumaAseg)} · <strong>Prima:</strong> ${formatUsd(q.prima)}</p>
-          <p style="font-size: 12px; color: #526077;">Vigencia: ${daysLabel}</p>
-          <div style="margin-top: 12px;">
-            <a href="${q.resumeUrl}" class="btn-sm" target="_blank">Continuar emisión</a>
-          </div>
+        <div style="margin-top: 20px;">
+          <table cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-bottom: 6px;">
+            <tr>
+              <td style="font-size: 14px; font-weight: 800; color: #103a71;">${prodName}</td>
+              <td align="right" style="font-size: 11px; font-weight: 600; color: #6d93c1;">${countLabel}</td>
+            </tr>
+          </table>
+          <table cellpadding="0" cellspacing="0" border="0" width="100%" style="border-collapse: collapse; border: 1px solid #dce7f5; border-radius: 8px; overflow: hidden;">
+            <thead>
+              <tr style="background-color: #eef4fc;">
+                <th align="left" style="padding: 9px 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #103a71; border-bottom: 1px solid #c9d9ee;">Plan / Referencia</th>
+                <th align="left" style="padding: 9px 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #103a71; border-bottom: 1px solid #c9d9ee; white-space: nowrap;">Vigencia</th>
+                <th align="right" style="padding: 9px 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #103a71; border-bottom: 1px solid #c9d9ee; white-space: nowrap;">Suma aseg.</th>
+                <th align="right" style="padding: 9px 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #103a71; border-bottom: 1px solid #c9d9ee; white-space: nowrap;">Prima</th>
+                <th align="right" style="padding: 9px 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: #103a71; border-bottom: 1px solid #c9d9ee; white-space: nowrap;">Acción</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+          </table>
         </div>
       `;
     })
     .join("\n");
 
-  const textLines = quotes.map(
-    (q) =>
-      `- ${q.codCotiRef || "—"} | ${q.producto || "Seguro"} | ${q.nombrePlan || "Plan"} | Prima: ${formatUsd(q.prima)}\n  Enlace: ${q.resumeUrl}`,
-  );
+  const textSections = Array.from(groups.entries()).map(([prodName, items]) => {
+    const lines = items.map((q) => {
+      const daysVal = q.daysLeft ?? validityDays;
+      const daysLabel = daysVal === 1 ? "1 día" : `${daysVal} días`;
+      const fechaEs = formatFechaEs(q.fechaCrea);
+      return `  - ${q.nombrePlan || "Plan"} (Ref. ${q.codCotiRef || "—"}${fechaEs ? ` · ${fechaEs}` : ""}) | Vigencia: ${daysLabel} | Suma: ${formatUsd(q.sumaAseg)} | Prima: ${formatUsd(q.prima)}\n    Emitir: ${q.resumeUrl}`;
+    });
+    return `${prodName}:\n${lines.join("\n")}`;
+  });
 
   const html = `
     <!DOCTYPE html>
@@ -343,23 +414,19 @@ export const sendPendingQuotesDigestEmail = async ({
       <meta charset="utf-8">
       <style>
         body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; background-color: #f4f6fa; margin: 0; padding: 20px; color: #1e3354; }
-        .card { max-width: 560px; margin: 0 auto; background: #ffffff; border-radius: 12px; padding: 32px; box-shadow: 0 4px 20px rgba(0,0,0,0.06); }
-        .logo { font-size: 20px; font-weight: bold; color: #1f3c6e; margin-bottom: 24px; }
-        h1 { font-size: 20px; color: #1f3c6e; margin-top: 0; }
-        p { font-size: 14px; line-height: 1.6; color: #526077; }
-        .box { background: #f1f6fc; border: 1px solid #c9d9ee; border-radius: 10px; padding: 16px; margin: 14px 0; }
-        .box p { margin: 0 0 5px 0; font-size: 13px; color: #1e3354; }
-        .btn-sm { display: inline-block; background-color: #103a71; color: #ffffff !important; padding: 9px 18px; border-radius: 7px; text-decoration: none; font-weight: bold; font-size: 12px; }
-        .footer { margin-top: 28px; font-size: 11px; color: #8e9bb0; border-top: 1px solid #edf1f7; padding-top: 16px; }
+        .card { max-width: 680px; margin: 0 auto; background: #ffffff; border-radius: 12px; padding: 28px; box-shadow: 0 4px 20px rgba(0,0,0,0.06); }
+        .logo { font-size: 19px; font-weight: bold; color: #1f3c6e; margin-bottom: 18px; }
+        h1 { font-size: 19px; color: #1f3c6e; margin: 0 0 8px 0; }
+        p { font-size: 13px; line-height: 1.5; color: #526077; margin: 0 0 10px 0; }
+        .footer { margin-top: 24px; font-size: 11px; color: #8e9bb0; border-top: 1px solid #edf1f7; padding-top: 14px; }
       </style>
     </head>
     <body>
       <div class="card">
         <div class="logo">Seguros Constitución</div>
         <h1>Tus cotizaciones vigentes</h1>
-        <p>Hola <strong>${safeName}</strong>,</p>
-        <p>Estas son tus cotizaciones pendientes y vigentes (validez máxima de <strong>${validityDays} días</strong>). Selecciona la que deseas continuar para completar la emisión:</p>
-        ${cardsHtml}
+        <p>Hola <strong>${safeName}</strong>, estas son tus cotizaciones pendientes y válidas (máximo <strong>${validityDays} días</strong> desde su creación):</p>
+        ${sectionsHtml}
         <div class="footer">
           Seguros Constitución · Tu confianza nos mueve.<br>
           Si no solicitaste este correo, puedes ignorarlo de forma segura.
@@ -369,7 +436,7 @@ export const sendPendingQuotesDigestEmail = async ({
     </html>
   `;
 
-  const text = `Hola ${safeName},\n\nEstas son tus cotizaciones pendientes y vigentes (validez ${validityDays} días):\n\n${textLines.join("\n\n")}\n\nSeguros Constitución.`;
+  const text = `Hola ${safeName},\n\nTus cotizaciones pendientes y vigentes (validez ${validityDays} días):\n\n${textSections.join("\n\n")}\n\nSeguros Constitución.`;
 
   return sendEmailSafely({
     to,
