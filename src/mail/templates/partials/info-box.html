@@ -1,0 +1,15 @@
+<div style="background: #f1f6fc; border: 1px solid #c9d9ee; border-radius: 10px; padding: 16px 18px; margin: 18px 0;">
+  {{#if title}}
+  <p style="margin: 0 0 10px 0; font-size: 13px; font-weight: bold; color: #103a71;">{{title}}</p>
+  {{/if}}
+  {{#each rows}}
+  <p style="margin: 0 0 {{#if @last}}0{{else}}8px{{/if}} 0; font-size: 14px; line-height: 1.5; color: #1e3354;">
+    <strong>{{label}}:</strong>
+    {{#if isCode}}
+    <code style="background: #e2ecf8; padding: 3px 8px; border-radius: 4px; font-family: monospace; font-size: 14px; font-weight: bold; color: #103a71; user-select: all; -webkit-user-select: all;">{{value}}</code>
+    {{else}}
+    {{value}}
+    {{/if}}
+  </p>
+  {{/each}}
+</div>

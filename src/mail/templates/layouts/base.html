@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{subject}}</title>
+</head>
+<body style="margin: 0; padding: 0; background-color: #f4f6fa; font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; color: #1e3354;">
+  {{#if preheader}}
+  <div style="display: none; max-height: 0; overflow: hidden; opacity: 0; mso-hide: all; font-size: 1px; line-height: 1px; color: #f4f6fa;">{{preheader}}</div>
+  {{/if}}
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #f4f6fa; width: 100%; border-collapse: collapse;">
+    <tr>
+      <td align="center" style="padding: 24px 12px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width: {{#if cardMaxWidth}}{{cardMaxWidth}}{{else}}560px{{/if}}; width: 100%; background-color: #ffffff; border-radius: 12px; border: 1px solid #e6ecf5; box-shadow: 0 4px 20px rgba(16, 58, 113, 0.06); border-collapse: separate;">
+          <tr>
+            <td style="padding: 32px;">
+              {{> header}}
+              {{{body}}}
+              {{> footer}}
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
