@@ -53,6 +53,130 @@ export const generateUserToken = (user, expiresIn = getJwtExpiresIn()) => {
   );
 };
 
+const resolveSessionUserData = async (
+  user,
+  { isAdmin, searchIdentifier } = {},
+) => {
+  const resolvedIsAdmin =
+    typeof isAdmin === "boolean"
+      ? isAdmin
+      : String(user.CODUSU || "").trim().toLowerCase() === "admin";
+  const resolvedSearchIdentifier =
+    searchIdentifier !== undefined
+      ? searchIdentifier
+      : resolvedIsAdmin
+        ? "admin"
+        : String(user.CODUSU || "").replace(/\D/g, "");
+
+  let cursorRoles = [{ codrol: 2, nombre: "ASEGURADO" }];
+  if (resolvedIsAdmin) {
+    cursorRoles = [{ codrol: 1, nombre: "ADMIN" }];
+  } else if (resolvedSearchIdentifier) {
+    try {
+      const resRoles = await Portal.getRolesByCedula({
+        tipoid: "V",
+        numid: resolvedSearchIdentifier,
+        dvid: "0",
+      });
+      cursorRoles =
+        Array.isArray(resRoles) && resRoles.length > 0
+          ? resRoles
+          : [{ codrol: 2, nombre: "ASEGURADO" }];
+    } catch (e) {
+      cursorRoles = [{ codrol: 2, nombre: "ASEGURADO" }];
+    }
+  }
+
+  // 1. Extraemos temporalmente solo los nombres (strings) para que la función de sync actúe exactamente como antes
+  const roleNamesForSync = cursorRoles
+    .map((r) => (typeof r === "string" ? r : r.nombre))
+    .filter(Boolean);
+
+  // Sincronizar los roles del cursor con WEBPORTAL.ROL_USUARIO
+  let syncedRoleNames = roleNamesForSync;
+  try {
+    syncedRoleNames = await UserRoles.syncUserRoles(
+      user.CODUSU,
+      roleNamesForSync,
+    );
+  } catch (syncErr) {
+    logger.error(
+      "Error al sincronizar roles con ROL_USUARIO",
+      "AuthService.resolveSessionUserData",
+      { username: user.CODUSU, error: serializeError(syncErr) },
+    );
+    syncedRoleNames = roleNamesForSync;
+  }
+
+  let roles = cursorRoles.filter((r) => {
+    const name = typeof r === "string" ? r : r.nombre;
+    return syncedRoleNames.includes(name);
+  });
+
+  if (roles.length === 0) {
+    roles = [
+      {
+        codrol: resolvedIsAdmin ? 1 : 2,
+        nombre: resolvedIsAdmin ? "ADMIN" : "ASEGURADO",
+      },
+    ];
+  } else {
+    roles.sort((a, b) => {
+      const codA =
+        typeof a === "object" && a !== null ? Number(a.codrol) || 0 : 0;
+      const codB =
+        typeof b === "object" && b !== null ? Number(b.codrol) || 0 : 0;
+      return codB - codA;
+    });
+  }
+
+  const activeRole = roles[0] || {
+    codrol: resolvedIsAdmin ? 1 : 2,
+    nombre: resolvedIsAdmin ? "ADMIN" : "ASEGURADO",
+  };
+
+  // ==========================================
+  // OBTENER EL MENÚ SEGÚN EL ROL
+  // ==========================================
+
+  let menu = [];
+  try {
+    const rawMenu = await UserRoles.getMenuByRole(user.CODUSU);
+
+    // Mapeamos las propiedades a minúsculas para estandarizar el frontend
+    menu = rawMenu.map((item) => ({
+      codmenu: item.CODMENU ?? item.codmenu,
+      nombre: item.NOMBRE ?? item.nombre,
+      descripcion: item.DESCRIPCION ?? item.descripcion,
+      ruta: item.RUTA ?? item.ruta,
+      icono: item.ICONO ?? item.icono,
+      orden: item.ORDEN ?? item.orden,
+      componente: item.COMPONENTE ?? item.componente,
+      stsmenu: item.STSMENU ?? item.stsmenu,
+      codrol: item.CODROL ?? item.codrol,
+    }));
+  } catch (menuErr) {
+    logger.error(
+      "Error al obtener el menú del rol",
+      "AuthService.resolveSessionUserData",
+      { username: user.CODUSU, error: serializeError(menuErr) },
+    );
+    menu = [];
+  }
+
+  const userData = {
+    username: user.CODUSU,
+    nombre: user.NOMUSU,
+    role: activeRole.nombre,
+    roles,
+    activeRole,
+    email: user.EMAIL,
+    menu,
+  };
+
+  return { roles, activeRole, userData };
+};
+
 export const loginUser = async ({ username, password }) => {
   if (!username || !password) {
     const error = new Error("Documento de identidad y contraseña son requeridos.");
@@ -96,84 +220,10 @@ export const loginUser = async ({ username, password }) => {
     throw error;
   }
 
-  let cursorRoles = [{ codrol: 2, nombre: "ASEGURADO" }];
-  if (isAdmin) {
-    cursorRoles = [{ codrol: 1, nombre: "ADMIN" }];
-  } else {
-    try {
-      const resRoles = await Portal.getRolesByCedula({ tipoid: "V", numid: searchIdentifier, dvid: "0" });
-      cursorRoles = Array.isArray(resRoles) && resRoles.length > 0 
-        ? resRoles 
-        : [{ codrol: 2, nombre: "ASEGURADO" }];
-    } catch (e) {
-      cursorRoles = [{ codrol: 2, nombre: "ASEGURADO" }];
-    }
-  }
-
-  // 1. Extraemos temporalmente solo los nombres (strings) para que la función de sync actúe exactamente como antes
-  const roleNamesForSync = cursorRoles.map(r => typeof r === 'string' ? r : r.nombre).filter(Boolean);
-
-  // Sincronizar los roles del cursor con WEBPORTAL.ROL_USUARIO
-  let syncedRoleNames = roleNamesForSync;
-  try {
-    syncedRoleNames = await UserRoles.syncUserRoles(user.CODUSU, roleNamesForSync);
-  } catch (syncErr) {
-    logger.error("Error al sincronizar roles con ROL_USUARIO", "AuthService.loginUser", { username: user.CODUSU, error: serializeError(syncErr) });
-    syncedRoleNames = roleNamesForSync;
-  }
-
-  let roles = cursorRoles.filter(r => {
-    const name = typeof r === 'string' ? r : r.nombre;
-    return syncedRoleNames.includes(name);
+  const { roles, activeRole, userData } = await resolveSessionUserData(user, {
+    isAdmin,
+    searchIdentifier,
   });
-
-  if (roles.length === 0) {
-    roles = [{ codrol: isAdmin ? 1 : 2, nombre: isAdmin ? "ADMIN" : "ASEGURADO" }];
-  } else {
-    roles.sort((a, b) => {
-      const codA = typeof a === 'object' && a !== null ? Number(a.codrol) || 0 : 0;
-      const codB = typeof b === 'object' && b !== null ? Number(b.codrol) || 0 : 0;
-      return codB - codA;
-    });
-  }
-
-  const activeRole = roles[0] || { codrol: isAdmin ? 1 : 2, nombre: isAdmin ? "ADMIN" : "ASEGURADO" };
-
-
-  // ==========================================
-  // OBTENER EL MENÚ SEGÚN EL ROL
-  // ==========================================
-  
-  let menu = [];
-  try {
-    const rawMenu = await UserRoles.getMenuByRole(user.CODUSU);
-    
-    // Mapeamos las propiedades a minúsculas para estandarizar el frontend
-    menu = rawMenu.map(item => ({
-      codmenu: item.CODMENU ?? item.codmenu,
-      nombre: item.NOMBRE ?? item.nombre,
-      descripcion: item.DESCRIPCION ?? item.descripcion,
-      ruta: item.RUTA ?? item.ruta,
-      icono: item.ICONO ?? item.icono,
-      orden: item.ORDEN ?? item.orden,
-      componente: item.COMPONENTE ?? item.componente,
-      stsmenu: item.STSMENU ?? item.stsmenu,
-      codrol: item.CODROL ?? item.codrol
-    }));
-  } catch (menuErr) {
-    logger.error("Error al obtener el menú del rol", "AuthService.loginUser", { username: user.CODUSU, error: serializeError(menuErr) });
-    menu = [];
-  }
-
-  const userData = {
-    username: user.CODUSU,
-    nombre: user.NOMUSU,
-    role: activeRole.nombre,
-    roles,
-    activeRole,
-    email: user.EMAIL,
-    menu
-  };
 
   if (user.CAMBIOCLV === "S") {
     // Emite token temporal de 5m con alcance de cambio de contraseña
@@ -824,19 +874,15 @@ export const resetPasswordWithToken = async ({ token, newPassword }) => {
     revokeToken(token, decoded.exp);
   }
 
-  // Emite token de sesión normal definitivo
+  // Emite token de sesión normal definitivo con roles y menú completos
   const updatedUser = { ...user, CAMBIOCLV: "N" };
-  const sessionToken = generateUserToken(updatedUser);
+  const { roles, activeRole, userData } = await resolveSessionUserData(updatedUser);
+  const sessionToken = generateUserToken({ ...updatedUser, roles, activeRole });
 
   return {
     token: sessionToken,
     expiresIn: getExpiresInSeconds(),
-    user: {
-      username: user.CODUSU,
-      nombre: user.NOMUSU,
-      role: user.CODPERFIL,
-      email: user.EMAIL,
-    },
+    user: userData,
     message: "Contraseña restablecida exitosamente. Sesión iniciada.",
   };
 };
