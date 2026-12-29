@@ -12,6 +12,7 @@ import { notFoundHandler, errorHandler } from './middlewares/errorMiddleware.js'
 import { apiReference } from '@scalar/express-api-reference';
 import { openApiSpec } from './config/swagger.js';
 import { logger, serializeError } from './utils/logger.js';
+import { createMailPreviewRouter, isMailPreviewEnabled } from './mail/previewRouter.js';
 
 const app = express();
 
@@ -71,6 +72,10 @@ app.use(
     pageTitle: 'Portal del Asegurado - Documentación API'
   })
 );
+
+if (isMailPreviewEnabled()) {
+  app.use('/dev/mail-preview', createMailPreviewRouter());
+}
 
 app.use('/apixportal/api/v1/auth', v1AuthRoutes);
 app.use("/apixportal/api/v1/valrep", v1ValrepRouter); 

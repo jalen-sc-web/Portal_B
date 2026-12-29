@@ -8,6 +8,7 @@
     "start": "node ./src/portal.js",
     "dev": "nodemon ./src/portal.js",
     "hash-password": "node ./scripts/hash-password.js",
+    "mail:preview": "node ./scripts/mail-preview.js",
     "test": "vitest run",
     "test:watch": "vitest"
   },
