@@ -1,0 +1,12 @@
+Hola {{nombre}},
+
+Puedes continuar la emisión de tu cotización {{codCotiRef}} ({{producto}} - {{nombrePlan}}).
+Suma asegurada: {{sumaFmt}}
+Prima total: {{primaFmt}}
+Validez: {{validityDays}} días.{{#if hasPdf}}
+Adjuntamos el detalle de tu cotización en formato PDF.{{/if}}
+
+Ingresa aquí para completar tus datos y emitir:
+{{resumeUrl}}
+
+Seguros Constitución · Tu confianza nos mueve.
