@@ -195,7 +195,88 @@ export const sendPaymentConfirmedExistingUserEmail = async ({
   });
 };
 
+export const sendQuoteResumeEmail = async ({
+  to,
+  nombre,
+  codCotiRef,
+  producto,
+  nombrePlan,
+  prima,
+  sumaAseg,
+  resumeUrl,
+  validityDays = 10,
+}) => {
+  const safeName = nombre || "Asegurado";
+  const safeProduct = producto || "Seguros Constitución";
+  const safePlan = nombrePlan || "Plan cotizado";
+  const safeRef = codCotiRef || "—";
+  const primaFmt =
+    prima != null && Number.isFinite(Number(prima))
+      ? `USD ${Number(prima).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      : "—";
+  const sumaFmt =
+    sumaAseg != null && Number.isFinite(Number(sumaAseg))
+      ? `USD ${Number(sumaAseg).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      : "—";
+
+  const html = `
+    <!DOCTYPE html>
+    <html lang="es">
+    <head>
+      <meta charset="utf-8">
+      <style>
+        body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; background-color: #f4f6fa; margin: 0; padding: 20px; color: #1e3354; }
+        .card { max-width: 540px; margin: 0 auto; background: #ffffff; border-radius: 12px; padding: 32px; box-shadow: 0 4px 20px rgba(0,0,0,0.06); }
+        .logo { font-size: 20px; font-weight: bold; color: #1f3c6e; margin-bottom: 24px; }
+        h1 { font-size: 20px; color: #1f3c6e; margin-top: 0; }
+        p { font-size: 14px; line-height: 1.6; color: #526077; }
+        .box { background: #f1f6fc; border: 1px solid #c9d9ee; border-radius: 10px; padding: 16px; margin: 18px 0; }
+        .box p { margin: 0 0 6px 0; font-size: 13px; color: #1e3354; }
+        .box p:last-child { margin-bottom: 0; }
+        .btn { display: inline-block; background-color: #103a71; color: #ffffff !important; padding: 12px 28px; border-radius: 8px; text-decoration: none; font-weight: bold; font-size: 14px; margin: 18px 0; }
+        .footer { margin-top: 28px; font-size: 11px; color: #8e9bb0; border-top: 1px solid #edf1f7; padding-top: 16px; }
+      </style>
+    </head>
+    <body>
+      <div class="card">
+        <div class="logo">Seguros Constitución</div>
+        <h1>Continúa la emisión de tu cotización</h1>
+        <p>Hola <strong>${safeName}</strong>,</p>
+        <p>Tienes una cotización vigente lista para completar los datos oficiales e iniciar la emisión de tu póliza:</p>
+        <div class="box">
+          <p><strong>Referencia:</strong> ${safeRef}</p>
+          <p><strong>Producto:</strong> ${safeProduct}</p>
+          <p><strong>Plan:</strong> ${safePlan}</p>
+          <p><strong>Suma asegurada:</strong> ${sumaFmt}</p>
+          <p><strong>Prima total:</strong> ${primaFmt}</p>
+        </div>
+        <p>Este enlace y tu cotización tienen una vigencia de <strong>${validityDays} días</strong> a partir de su creación.</p>
+        <div style="text-align: center;">
+          <a href="${resumeUrl}" class="btn" target="_blank">Continuar emisión</a>
+        </div>
+        <div class="footer">
+          Seguros Constitución · Tu confianza nos mueve.<br>
+          Si tienes problemas con el botón, copia y pega este enlace en tu navegador:<br>
+          <a href="${resumeUrl}" style="color: #1f3c6e; word-break: break-all;">${resumeUrl}</a>
+        </div>
+      </div>
+    </body>
+    </html>
+  `;
+
+  const text = `Hola ${safeName},\n\nPuedes continuar la emisión de tu cotización ${safeRef} (${safeProduct} - ${safePlan}).\nSuma asegurada: ${sumaFmt}\nPrima total: ${primaFmt}\nValidez: ${validityDays} días.\n\nIngresa aquí para completar tus datos y emitir: ${resumeUrl}`;
+
+  return sendEmailSafely({
+    to,
+    subject: `Continúa la emisión de tu cotización ${codCotiRef || ""} - Seguros Constitución`,
+    text,
+    html,
+    context: "EmisionMailer.sendQuoteResumeEmail",
+  });
+};
+
 export default {
   sendWelcomeCredentialsEmail,
   sendPaymentConfirmedExistingUserEmail,
+  sendQuoteResumeEmail,
 };

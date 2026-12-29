@@ -357,6 +357,35 @@ const resumeQuoteByToken = async (req, res, next) => {
   }
 };
 
+const sendQuoteResumeLink = async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id) || id <= 0) {
+      return res.status(400).json({
+        status: false,
+        message: "Debe proporcionar un identificador de cotización válido.",
+      });
+    }
+
+    const { sendEmail = false, email = null } = req.body || {};
+    const result = await portalService.resendQuoteResumeLink({
+      codCoti: id,
+      sendEmail: Boolean(sendEmail),
+      emailOverride: email,
+    });
+
+    return res.status(200).json({
+      status: true,
+      data: result,
+      message: result.emailSent
+        ? "Enlace de emisión generado y enviado al correo electrónico."
+        : "Enlace de emisión generado exitosamente.",
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 export default {
   getOwner,
   getFullRate,
@@ -367,4 +396,5 @@ export default {
   saveFuneralQuote,
   getFuneralQuote,
   resumeQuoteByToken,
+  sendQuoteResumeLink,
 };

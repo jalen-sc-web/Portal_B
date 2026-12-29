@@ -13,6 +13,13 @@ const resumeQuoteLimiter = createRateLimiter({
     "Demasiadas consultas de enlace de cotización desde esta dirección IP. Por favor espere unos minutos.",
 });
 
+const sendResumeLinkLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  message:
+    "Demasiadas solicitudes de enlace de emisión desde esta dirección IP. Por favor espere unos minutos.",
+});
+
 router
     .post("/owner", portalController.getOwner)
     .post("/full-rate", portalController.getFullRate)
@@ -28,6 +35,12 @@ router
       "/cotizaciones/intermediario",
       verifyToken,
       quoteController.getIntermediaryQuotes,
+    )
+    .post(
+      "/cotizaciones/:id/enviar-enlace",
+      verifyToken,
+      sendResumeLinkLimiter,
+      portalController.sendQuoteResumeLink,
     )
     .get("/cotizaciones/:id", verifyToken, quoteController.getQuoteById);
 

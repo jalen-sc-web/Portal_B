@@ -17,13 +17,22 @@ vi.mock('../../src/db/Portal.js', () => ({
   }
 }));
 
+vi.mock('../../src/services/emision/emisionMailer.js', () => ({
+  sendQuoteResumeEmail: vi.fn().mockResolvedValue({ sent: true, messageId: 'msg-1' }),
+  default: {
+    sendQuoteResumeEmail: vi.fn().mockResolvedValue({ sent: true, messageId: 'msg-1' })
+  }
+}));
+
 import Portal from '../../src/db/Portal.js';
+import { sendQuoteResumeEmail } from '../../src/services/emision/emisionMailer.js';
 import {
   getOwnerDetails,
   getFuneralRateDetails,
   emitPolicyDetails,
   saveQuoteDetails,
-  getQuoteForResume
+  getQuoteForResume,
+  resendQuoteResumeLink
 } from '../../src/services/portalService.js';
 import { signQuoteResumeToken } from '../../src/services/quoteResumeToken.js';
 
@@ -457,5 +466,73 @@ describe('PortalService - Consulta de Titulares y Clientes Acsel', () => {
       })
     ).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('vencida') });
     expect(Portal.emitPolicy).not.toHaveBeenCalled();
+  });
+
+  test('[S013-PORT] resendQuoteResumeLink debe generar enlace, enviar correo solo bajo demanda y validar estado', async () => {
+    // 1. Vigente con sendEmail: false -> no invoca mailer
+    Portal.getAnyQuoteById.mockResolvedValueOnce({
+      found: true,
+      data: {
+        codCoti: 90,
+        codCotiRef: '1007-90',
+        codProd: '1007',
+        nombreAseg: 'MARIA',
+        email: 'maria@correo.com',
+        prima: 120,
+        sumaAseg: 10000,
+        stscot: 'VAL',
+        fechaCrea: new Date().toISOString(),
+        idepol: null,
+        hcmPlan: { nombrePlan: 'Plan A' }
+      }
+    });
+    const linkOnly = await resendQuoteResumeLink({ codCoti: 90, sendEmail: false });
+    expect(linkOnly.resumeToken).toBeTruthy();
+    expect(linkOnly.resumeUrl).toContain('/portal/emitir/');
+    expect(linkOnly.emailSent).toBe(false);
+    expect(sendQuoteResumeEmail).not.toHaveBeenCalled();
+
+    // 2. Vigente con sendEmail: true -> invoca sendQuoteResumeEmail
+    Portal.getAnyQuoteById.mockResolvedValueOnce({
+      found: true,
+      data: {
+        codCoti: 90,
+        codCotiRef: '1007-90',
+        codProd: '1007',
+        nombreAseg: 'MARIA',
+        email: 'maria@correo.com',
+        prima: 120,
+        sumaAseg: 10000,
+        stscot: 'VAL',
+        fechaCrea: new Date().toISOString(),
+        idepol: null,
+        hcmPlan: { nombrePlan: 'Plan A' }
+      }
+    });
+    const linkWithMail = await resendQuoteResumeLink({ codCoti: 90, sendEmail: true });
+    expect(linkWithMail.emailSent).toBe(true);
+    expect(sendQuoteResumeEmail).toHaveBeenCalledTimes(1);
+
+    // 3. No encontrada -> 404
+    Portal.getAnyQuoteById.mockResolvedValueOnce({ found: false, data: null });
+    await expect(resendQuoteResumeLink({ codCoti: 999 }))
+      .rejects.toMatchObject({ statusCode: 404 });
+
+    // 4. Ya emitida -> 409
+    Portal.getAnyQuoteById.mockResolvedValueOnce({
+      found: true,
+      data: { codCoti: 91, codProd: '1007', idepol: 5000, stscot: 'VAL', fechaCrea: new Date().toISOString() }
+    });
+    await expect(resendQuoteResumeLink({ codCoti: 91 }))
+      .rejects.toMatchObject({ statusCode: 409 });
+
+    // 5. Vencida (>10 días) -> 400
+    const hace12Dias = new Date(Date.now() - 12 * 24 * 60 * 60 * 1000).toISOString();
+    Portal.getAnyQuoteById.mockResolvedValueOnce({
+      found: true,
+      data: { codCoti: 92, codProd: '1007', idepol: null, stscot: 'VAL', fechaCrea: hace12Dias }
+    });
+    await expect(resendQuoteResumeLink({ codCoti: 92 }))
+      .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('vencida') });
   });
 });

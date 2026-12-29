@@ -823,6 +823,101 @@ export const openApiSpec = {
         },
       },
     },
+    "/apixportal/api/v1/portal/cotizaciones/{id}/enviar-enlace": {
+      post: {
+        tags: ["Cotizaciones"],
+        summary: "Generar (y opcionalmente enviar por correo) el enlace firmado de emisión",
+        security: [{ bearerAuth: [] }],
+        description:
+          "Valida que la cotización exista, no haya sido emitida (`IDEPOL IS NULL`) y esté vigente (≤ 10 días y `STSCOT != VEN`). Genera `resumeToken` y `resumeUrl` respetando `FRONTEND_BASE_PATH` (`/portal`). Solo envía correo SMTP cuando `sendEmail` es `true`.",
+        parameters: [
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            description: "Código interno numérico de la cotización (`CODCOTI`).",
+            schema: { type: "integer", example: 90 },
+          },
+        ],
+        requestBody: {
+          required: false,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  sendEmail: {
+                    type: "boolean",
+                    default: false,
+                    example: false,
+                    description:
+                      "Si es true, envía el correo electrónico con el enlace (respetando EMAIL_WHITELIST). Por defecto es false.",
+                  },
+                  email: {
+                    type: "string",
+                    format: "email",
+                    nullable: true,
+                    example: "cliente@ejemplo.com",
+                    description:
+                      "Correo destino opcional; si se omite se usa el correo guardado en la cotización.",
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: {
+            description: "Enlace generado (y enviado si `sendEmail: true`).",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    status: { type: "boolean", example: true },
+                    data: {
+                      type: "object",
+                      properties: {
+                        codCoti: { type: "integer", example: 90 },
+                        codCotiRef: { type: "string", example: "1007-90" },
+                        codProd: { type: "string", example: "1007" },
+                        producto: { type: "string", example: "Salud HCM" },
+                        resumeToken: { type: "string" },
+                        resumeUrl: {
+                          type: "string",
+                          example: "http://localhost:4200/portal/emitir/eyJ...",
+                        },
+                        expiresIn: { type: "string", example: "10d" },
+                        validityDays: { type: "integer", example: 10 },
+                        emailSent: { type: "boolean", example: false },
+                        emailBlocked: { type: "boolean", example: false },
+                        emailReason: { type: "string", nullable: true },
+                      },
+                    },
+                    message: {
+                      type: "string",
+                      example: "Enlace de emisión generado exitosamente.",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          400: {
+            description:
+              "ID inválido, cotización vencida (>10 días) o sin correo destino cuando `sendEmail: true`.",
+          },
+          401: { description: "No autorizado / Token ausente o inválido." },
+          404: { description: "Cotización no encontrada." },
+          409: {
+            description: "La cotización ya fue emitida y no requiere enlace.",
+          },
+          429: {
+            description: "Límite de tasa excedido (15 req / 15 min por IP).",
+          },
+        },
+      },
+    },
     "/apixportal/api/v1/portal/quotes/resume/{token}": {
       get: {
         tags: ["Cotizaciones"],

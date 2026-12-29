@@ -1,5 +1,6 @@
-import { describe, test, expect } from 'vitest';
+import { describe, test, expect, afterEach } from 'vitest';
 import { isEmailAllowed } from '../../src/utils/mailer.js';
+import { sendQuoteResumeEmail } from '../../src/services/emision/emisionMailer.js';
 
 describe('Mailer Utility - Validación de Lista Blanca (Whitelist)', () => {
   /**
@@ -58,5 +59,53 @@ describe('Mailer Utility - Validación de Lista Blanca (Whitelist)', () => {
     expect(isEmailAllowed('', whitelist)).toBe(false);
     expect(isEmailAllowed(null, whitelist)).toBe(false);
     expect(isEmailAllowed(undefined, whitelist)).toBe(false);
+  });
+});
+
+describe('EmisionMailer - sendQuoteResumeEmail', () => {
+  const originalEnv = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+  });
+
+  test('[S006-MAIL] Debería bloquear el envío si el correo no está en EMAIL_WHITELIST', async () => {
+    process.env.EMAIL_WHITELIST = '*@constitucion.com';
+
+    const res = await sendQuoteResumeEmail({
+      to: 'cliente@externo.com',
+      nombre: 'María',
+      codCotiRef: '1007-90',
+      producto: 'Salud HCM',
+      nombrePlan: 'Plan A',
+      prima: 120,
+      sumaAseg: 10000,
+      resumeUrl: 'http://localhost:4200/portal/emitir/abc',
+      validityDays: 10,
+    });
+
+    expect(res.sent).toBe(false);
+    expect(res.blocked).toBe(true);
+  });
+
+  test('[S007-MAIL] Debería retornar sent: false sin fallar si SMTP no está configurado', async () => {
+    process.env.EMAIL_WHITELIST = '*';
+    delete process.env.SMTP_USER;
+    delete process.env.SMTP_PASS;
+
+    const res = await sendQuoteResumeEmail({
+      to: 'cliente@constitucion.com',
+      nombre: 'María',
+      codCotiRef: '1007-90',
+      producto: 'Salud HCM',
+      nombrePlan: 'Plan A',
+      prima: 120,
+      sumaAseg: 10000,
+      resumeUrl: 'http://localhost:4200/portal/emitir/abc',
+      validityDays: 10,
+    });
+
+    expect(res.sent).toBe(false);
+    expect(res.reason).toContain('SMTP');
   });
 });

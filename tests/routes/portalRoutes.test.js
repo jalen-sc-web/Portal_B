@@ -11,7 +11,8 @@ vi.mock('../../src/services/portalService.js', () => ({
     saveFuneralQuoteDetails: vi.fn(),
     getQuoteDetails: vi.fn(),
     getFuneralQuoteDetails: vi.fn(),
-    getQuoteForResume: vi.fn()
+    getQuoteForResume: vi.fn(),
+    resendQuoteResumeLink: vi.fn()
   }
 }));
 
@@ -182,5 +183,40 @@ describe('Portal Routes - Rutas de Consulta de Titulares Acsel (HTTP)', () => {
     expect(res.body.status).toBe(true);
     expect(res.body.data.resumeState).toBe('READY_TO_EMIT');
     expect(portalService.getQuoteForResume).toHaveBeenCalledWith('sample-jwt-token');
+  });
+
+  test('[C008-PORT] Debería exigir Bearer token y retornar enlace en POST /cotizaciones/:id/enviar-enlace', async () => {
+    const unauth = await request(app)
+      .post('/apixportal/api/v1/portal/cotizaciones/90/enviar-enlace')
+      .send({ sendEmail: false });
+    expect(unauth.status).toBe(401);
+
+    portalService.resendQuoteResumeLink.mockResolvedValue({
+      codCoti: 90,
+      codCotiRef: '1007-90',
+      codProd: '1007',
+      producto: 'Salud HCM',
+      resumeToken: 'jwt-token',
+      resumeUrl: 'http://localhost:4200/portal/emitir/jwt-token',
+      expiresIn: '10d',
+      validityDays: 10,
+      emailSent: false,
+      emailBlocked: false,
+      emailReason: null
+    });
+
+    const res = await request(app)
+      .post('/apixportal/api/v1/portal/cotizaciones/90/enviar-enlace')
+      .set('Authorization', `Bearer ${validToken}`)
+      .send({ sendEmail: false });
+
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe(true);
+    expect(res.body.data.resumeUrl).toContain('/portal/emitir/');
+    expect(portalService.resendQuoteResumeLink).toHaveBeenCalledWith({
+      codCoti: 90,
+      sendEmail: false,
+      emailOverride: null
+    });
   });
 });

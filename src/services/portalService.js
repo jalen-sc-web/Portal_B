@@ -7,6 +7,8 @@ import {
   isQuoteExpired,
   getQuoteValidityDays,
 } from "./quoteResumeToken.js";
+import { sendQuoteResumeEmail } from "./emision/emisionMailer.js";
+import { logger, serializeError } from "../utils/logger.js";
 
 export const getOwnerDetails = async ({ tipoid, numid, dvid }) => {
   if (!tipoid || !numid) {
@@ -1255,6 +1257,115 @@ export const getQuoteForResume = async (token) => {
   };
 };
 
+export const resendQuoteResumeLink = async ({
+  codCoti,
+  sendEmail = false,
+  emailOverride = null,
+}) => {
+  const idNum = Number(codCoti);
+  if (!Number.isFinite(idNum) || idNum <= 0) {
+    const error = new Error(
+      "El código de cotización (codCoti) es requerido y debe ser numérico positivo.",
+    );
+    error.statusCode = 400;
+    error.isOperational = true;
+    throw error;
+  }
+
+  const result = await Portal.getAnyQuoteById(idNum);
+  if (!result?.found || !result?.data) {
+    const error = new Error("No se encontró la cotización especificada.");
+    error.statusCode = 404;
+    error.isOperational = true;
+    throw error;
+  }
+
+  const quote = result.data;
+  if (quote.idepol != null) {
+    const error = new Error(
+      "Esta cotización ya fue emitida y no requiere enlace de emisión.",
+    );
+    error.statusCode = 409;
+    error.isOperational = true;
+    throw error;
+  }
+
+  const validityDays = getQuoteValidityDays();
+  if (
+    isQuoteExpired({
+      stscot: quote.stscot,
+      fechaCrea: quote.fechaCrea,
+      validityDays,
+    })
+  ) {
+    const error = new Error(
+      `La cotización se encuentra vencida (supera los ${validityDays} días de validez) y no puede ser emitida.`,
+    );
+    error.statusCode = 400;
+    error.isOperational = true;
+    throw error;
+  }
+
+  const codProd = String(quote.codProd || "");
+  const producto = codProd === "1010" ? "Servicios Funerarios" : "Salud HCM";
+  const recipientEmail =
+    String(emailOverride || quote.email || "").trim().toLowerCase() || null;
+
+  const resumeLink = createQuoteResumeLink({
+    codCoti: quote.codCoti,
+    codProd,
+    email: recipientEmail,
+  });
+
+  let mailResult = null;
+  if (sendEmail) {
+    if (!recipientEmail) {
+      const error = new Error(
+        "La cotización no tiene un correo electrónico registrado para enviar el enlace.",
+      );
+      error.statusCode = 400;
+      error.isOperational = true;
+      throw error;
+    }
+
+    try {
+      mailResult = await sendQuoteResumeEmail({
+        to: recipientEmail,
+        nombre: quote.nombreAseg,
+        codCotiRef: quote.codCotiRef,
+        producto,
+        nombrePlan:
+          quote.hcmPlan?.nombrePlan || quote.funPlan?.nombrePlan || null,
+        prima: quote.prima,
+        sumaAseg: quote.sumaAseg,
+        resumeUrl: resumeLink.url,
+        validityDays: resumeLink.validityDays,
+      });
+    } catch (mailErr) {
+      logger.error(
+        "Error al enviar correo con enlace de emisión de cotización",
+        "PortalService.resendQuoteResumeLink",
+        { codCoti: quote.codCoti, error: serializeError(mailErr) },
+      );
+      mailResult = { sent: false, blocked: false, reason: mailErr.message };
+    }
+  }
+
+  return {
+    codCoti: quote.codCoti,
+    codCotiRef: quote.codCotiRef,
+    codProd,
+    producto,
+    resumeToken: resumeLink.token,
+    resumeUrl: resumeLink.url,
+    expiresIn: resumeLink.expiresIn,
+    validityDays: resumeLink.validityDays,
+    emailSent: Boolean(mailResult?.sent),
+    emailBlocked: Boolean(mailResult?.blocked),
+    emailReason: mailResult?.reason || null,
+  };
+};
+
 export { createQuoteResumeLink };
 
 export default {
@@ -1267,5 +1378,6 @@ export default {
   emitPolicyDetails,
   getFuneralQuoteDetails,
   getQuoteForResume,
+  resendQuoteResumeLink,
   createQuoteResumeLink,
 };
