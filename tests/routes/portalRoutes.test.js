@@ -12,7 +12,9 @@ vi.mock('../../src/services/portalService.js', () => ({
     getQuoteDetails: vi.fn(),
     getFuneralQuoteDetails: vi.fn(),
     getQuoteForResume: vi.fn(),
-    resendQuoteResumeLink: vi.fn()
+    resendQuoteResumeLink: vi.fn(),
+    sendQuoteEmailByResumeToken: vi.fn(),
+    requestPendingQuotesByEmail: vi.fn()
   }
 }));
 
@@ -217,6 +219,49 @@ describe('Portal Routes - Rutas de Consulta de Titulares Acsel (HTTP)', () => {
       codCoti: 90,
       sendEmail: false,
       emailOverride: null
+    });
+  });
+
+  test('[C009-PORT] Debería enviar cotización con PDF adjunto en POST /quotes/resume/:token/send-email', async () => {
+    portalService.sendQuoteEmailByResumeToken.mockResolvedValue({
+      codCoti: 90,
+      codCotiRef: '1007-90',
+      emailSent: true,
+      emailBlocked: false,
+      emailReason: null,
+      hasAttachment: true
+    });
+
+    const res = await request(app)
+      .post('/apixportal/api/v1/portal/quotes/resume/sample-jwt/send-email')
+      .send({ pdfBase64: 'JVBERi0xLjQK', pdfFilename: 'cotizacion.pdf' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe(true);
+    expect(res.body.data.hasAttachment).toBe(true);
+    expect(portalService.sendQuoteEmailByResumeToken).toHaveBeenCalledWith({
+      token: 'sample-jwt',
+      pdfBase64: 'JVBERi0xLjQK',
+      pdfFilename: 'cotizacion.pdf'
+    });
+  });
+
+  test('[C010-PORT] Debería responder neutro en POST /quotes/request-resume-by-email', async () => {
+    portalService.requestPendingQuotesByEmail.mockResolvedValue({
+      requested: true,
+      validityDays: 10,
+      message: 'Si existen cotizaciones pendientes y vigentes, te hemos enviado un correo.'
+    });
+
+    const res = await request(app)
+      .post('/apixportal/api/v1/portal/quotes/request-resume-by-email')
+      .send({ email: 'cliente@correo.com' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe(true);
+    expect(res.body.data.requested).toBe(true);
+    expect(portalService.requestPendingQuotesByEmail).toHaveBeenCalledWith({
+      email: 'cliente@correo.com'
     });
   });
 });

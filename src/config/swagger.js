@@ -918,6 +918,125 @@ export const openApiSpec = {
         },
       },
     },
+    "/apixportal/api/v1/portal/quotes/resume/{token}/send-email": {
+      post: {
+        tags: ["Cotizaciones"],
+        summary: "Enviar por correo una cotización (con enlace y PDF adjunto opcional)",
+        description:
+          "Valida el token firmado (`purpose: quote_emission`), verifica que la cotización exista, no esté emitida (`409`) ni vencida (`400`, >10 días). Envía el correo únicamente a la dirección registrada en la cotización y adjunta el PDF si se envía `pdfBase64` válido (firma `%PDF-`, máx. 5 MB). Rate limit: 10 req / 15 min por IP.",
+        parameters: [
+          {
+            name: "token",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+            description: "Token JWT firmado (`resumeToken`) devuelto al guardar la cotización.",
+          },
+        ],
+        requestBody: {
+          required: false,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  pdfBase64: {
+                    type: "string",
+                    nullable: true,
+                    description: "Contenido del PDF en base64 (con o sin prefijo data URI). Máximo 5 MB.",
+                  },
+                  pdfFilename: {
+                    type: "string",
+                    nullable: true,
+                    example: "cotizacion-1007-90.pdf",
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: {
+            description: "Resultado del envío por correo.",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    status: { type: "boolean", example: true },
+                    data: {
+                      type: "object",
+                      properties: {
+                        codCoti: { type: "integer", example: 90 },
+                        codCotiRef: { type: "string", example: "1007-90" },
+                        emailSent: { type: "boolean", example: true },
+                        emailBlocked: { type: "boolean", example: false },
+                        emailReason: { type: "string", nullable: true },
+                        hasAttachment: { type: "boolean", example: true },
+                      },
+                    },
+                    message: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          400: { description: "Token/cotización vencida, sin correo registrado o PDF inválido." },
+          401: { description: "Token inválido." },
+          404: { description: "Cotización no encontrada." },
+          409: { description: "La cotización ya fue emitida." },
+          429: { description: "Límite de tasa excedido." },
+        },
+      },
+    },
+    "/apixportal/api/v1/portal/quotes/request-resume-by-email": {
+      post: {
+        tags: ["Cotizaciones"],
+        summary: "Solicitar por correo todas las cotizaciones pendientes y vigentes",
+        description:
+          "Busca todas las cotizaciones no emitidas (`IDEPOL IS NULL`) y vigentes (últimos 10 días, `STSCOT` en `VAL`/`ACT`) asociadas al correo indicado y envía un correo con un enlace individual firmado a `/portal/emitir/:token` para cada una. Respuesta neutra para evitar enumeración de correos. Cooldown por correo (120 s por defecto) y rate limit 10 req / 15 min por IP.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["email"],
+                properties: {
+                  email: { type: "string", format: "email", example: "cliente@correo.com" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: {
+            description: "Solicitud procesada con mensaje neutro.",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    status: { type: "boolean", example: true },
+                    data: {
+                      type: "object",
+                      properties: {
+                        requested: { type: "boolean", example: true },
+                        validityDays: { type: "integer", example: 10 },
+                        message: { type: "string" },
+                      },
+                    },
+                    message: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          400: { description: "Correo electrónico inválido." },
+          429: { description: "Cooldown activo para este correo o límite por IP excedido." },
+        },
+      },
+    },
     "/apixportal/api/v1/portal/quotes/resume/{token}": {
       get: {
         tags: ["Cotizaciones"],

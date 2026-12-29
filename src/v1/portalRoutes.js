@@ -20,12 +20,36 @@ const sendResumeLinkLimiter = createRateLimiter({
     "Demasiadas solicitudes de enlace de emisión desde esta dirección IP. Por favor espere unos minutos.",
 });
 
+const sendQuoteEmailLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message:
+    "Demasiados envíos de cotización por correo desde esta dirección IP. Por favor espere unos minutos.",
+});
+
+const requestResumeEmailLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message:
+    "Demasiadas solicitudes para retomar cotizaciones desde esta dirección IP. Por favor espere unos minutos.",
+});
+
 router
     .post("/owner", portalController.getOwner)
     .post("/full-rate", portalController.getFullRate)
     .post("/save-quote", portalController.saveQuote)
     .get("/get-quote/:codCoti", portalController.getQuote)
     .get("/quotes/resume/:token", resumeQuoteLimiter, portalController.resumeQuoteByToken)
+    .post(
+      "/quotes/resume/:token/send-email",
+      sendQuoteEmailLimiter,
+      portalController.sendQuoteEmailByToken,
+    )
+    .post(
+      "/quotes/request-resume-by-email",
+      requestResumeEmailLimiter,
+      portalController.requestResumeQuotesByEmail,
+    )
     .post("/emit-policy", portalController.emitPolicy)
     .post("/funerario/full-rate", portalController.getFuneralFullRate)
     .post("/funerario/save-quote", portalController.saveFuneralQuote)

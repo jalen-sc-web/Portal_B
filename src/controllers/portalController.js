@@ -386,6 +386,45 @@ const sendQuoteResumeLink = async (req, res, next) => {
   }
 };
 
+const sendQuoteEmailByToken = async (req, res, next) => {
+  try {
+    const { token } = req.params;
+    const { pdfBase64 = null, pdfFilename = null } = req.body || {};
+
+    const result = await portalService.sendQuoteEmailByResumeToken({
+      token,
+      pdfBase64,
+      pdfFilename,
+    });
+
+    return res.status(200).json({
+      status: true,
+      data: result,
+      message: result.emailSent
+        ? "Cotización enviada a tu correo electrónico."
+        : result.emailReason ||
+          "No fue posible enviar el correo en este momento.",
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const requestResumeQuotesByEmail = async (req, res, next) => {
+  try {
+    const { email } = req.body || {};
+    const result = await portalService.requestPendingQuotesByEmail({ email });
+
+    return res.status(200).json({
+      status: true,
+      data: result,
+      message: result.message,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 export default {
   getOwner,
   getFullRate,
@@ -397,4 +436,6 @@ export default {
   getFuneralQuote,
   resumeQuoteByToken,
   sendQuoteResumeLink,
+  sendQuoteEmailByToken,
+  requestResumeQuotesByEmail,
 };

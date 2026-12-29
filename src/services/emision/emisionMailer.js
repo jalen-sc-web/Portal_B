@@ -16,7 +16,14 @@ const getMailerConfig = () => {
   return { host, port, secure, user, pass, from, frontendUrl, whitelist };
 };
 
-const sendEmailSafely = async ({ to, subject, text, html, context }) => {
+const sendEmailSafely = async ({
+  to,
+  subject,
+  text,
+  html,
+  context,
+  attachments = [],
+}) => {
   const config = getMailerConfig();
 
   if (!to) {
@@ -59,6 +66,9 @@ const sendEmailSafely = async ({ to, subject, text, html, context }) => {
       subject,
       text,
       html,
+      ...(Array.isArray(attachments) && attachments.length > 0
+        ? { attachments }
+        : {}),
     });
 
     logger.info(`Correo enviado con éxito a ${to}`, context, {
@@ -205,6 +215,8 @@ export const sendQuoteResumeEmail = async ({
   sumaAseg,
   resumeUrl,
   validityDays = 10,
+  pdfBuffer = null,
+  pdfFilename = null,
 }) => {
   const safeName = nombre || "Asegurado";
   const safeProduct = producto || "Seguros Constitución";
@@ -218,6 +230,16 @@ export const sendQuoteResumeEmail = async ({
     sumaAseg != null && Number.isFinite(Number(sumaAseg))
       ? `USD ${Number(sumaAseg).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
       : "—";
+  const hasPdf = Buffer.isBuffer(pdfBuffer) && pdfBuffer.length > 0;
+  const attachments = hasPdf
+    ? [
+        {
+          filename: pdfFilename || "cotizacion.pdf",
+          content: pdfBuffer,
+          contentType: "application/pdf",
+        },
+      ]
+    : [];
 
   const html = `
     <!DOCTYPE html>
@@ -242,7 +264,7 @@ export const sendQuoteResumeEmail = async ({
         <div class="logo">Seguros Constitución</div>
         <h1>Continúa la emisión de tu cotización</h1>
         <p>Hola <strong>${safeName}</strong>,</p>
-        <p>Tienes una cotización vigente lista para completar los datos oficiales e iniciar la emisión de tu póliza:</p>
+        <p>Tienes una cotización vigente lista para completar los datos oficiales e iniciar la emisión de tu póliza${hasPdf ? " (adjuntamos el detalle en PDF)" : ""}:</p>
         <div class="box">
           <p><strong>Referencia:</strong> ${safeRef}</p>
           <p><strong>Producto:</strong> ${safeProduct}</p>
@@ -272,6 +294,89 @@ export const sendQuoteResumeEmail = async ({
     text,
     html,
     context: "EmisionMailer.sendQuoteResumeEmail",
+    attachments,
+  });
+};
+
+export const sendPendingQuotesDigestEmail = async ({
+  to,
+  nombre,
+  quotes = [],
+  validityDays = 10,
+}) => {
+  const safeName = nombre || "Asegurado";
+  const formatUsd = (val) =>
+    val != null && Number.isFinite(Number(val))
+      ? `USD ${Number(val).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      : "—";
+
+  const cardsHtml = quotes
+    .map((q) => {
+      const ref = q.codCotiRef || "—";
+      const prod = q.producto || "Seguro";
+      const plan = q.nombrePlan || "Plan cotizado";
+      const daysLabel =
+        q.daysLeft === 1 ? "1 día restante" : `${q.daysLeft ?? validityDays} días restantes`;
+      return `
+        <div class="box">
+          <p><strong>${ref}</strong> · ${prod}</p>
+          <p><strong>Plan:</strong> ${plan}</p>
+          <p><strong>Suma asegurada:</strong> ${formatUsd(q.sumaAseg)} · <strong>Prima:</strong> ${formatUsd(q.prima)}</p>
+          <p style="font-size: 12px; color: #526077;">Vigencia: ${daysLabel}</p>
+          <div style="margin-top: 12px;">
+            <a href="${q.resumeUrl}" class="btn-sm" target="_blank">Continuar emisión</a>
+          </div>
+        </div>
+      `;
+    })
+    .join("\n");
+
+  const textLines = quotes.map(
+    (q) =>
+      `- ${q.codCotiRef || "—"} | ${q.producto || "Seguro"} | ${q.nombrePlan || "Plan"} | Prima: ${formatUsd(q.prima)}\n  Enlace: ${q.resumeUrl}`,
+  );
+
+  const html = `
+    <!DOCTYPE html>
+    <html lang="es">
+    <head>
+      <meta charset="utf-8">
+      <style>
+        body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; background-color: #f4f6fa; margin: 0; padding: 20px; color: #1e3354; }
+        .card { max-width: 560px; margin: 0 auto; background: #ffffff; border-radius: 12px; padding: 32px; box-shadow: 0 4px 20px rgba(0,0,0,0.06); }
+        .logo { font-size: 20px; font-weight: bold; color: #1f3c6e; margin-bottom: 24px; }
+        h1 { font-size: 20px; color: #1f3c6e; margin-top: 0; }
+        p { font-size: 14px; line-height: 1.6; color: #526077; }
+        .box { background: #f1f6fc; border: 1px solid #c9d9ee; border-radius: 10px; padding: 16px; margin: 14px 0; }
+        .box p { margin: 0 0 5px 0; font-size: 13px; color: #1e3354; }
+        .btn-sm { display: inline-block; background-color: #103a71; color: #ffffff !important; padding: 9px 18px; border-radius: 7px; text-decoration: none; font-weight: bold; font-size: 12px; }
+        .footer { margin-top: 28px; font-size: 11px; color: #8e9bb0; border-top: 1px solid #edf1f7; padding-top: 16px; }
+      </style>
+    </head>
+    <body>
+      <div class="card">
+        <div class="logo">Seguros Constitución</div>
+        <h1>Tus cotizaciones vigentes</h1>
+        <p>Hola <strong>${safeName}</strong>,</p>
+        <p>Estas son tus cotizaciones pendientes y vigentes (validez máxima de <strong>${validityDays} días</strong>). Selecciona la que deseas continuar para completar la emisión:</p>
+        ${cardsHtml}
+        <div class="footer">
+          Seguros Constitución · Tu confianza nos mueve.<br>
+          Si no solicitaste este correo, puedes ignorarlo de forma segura.
+        </div>
+      </div>
+    </body>
+    </html>
+  `;
+
+  const text = `Hola ${safeName},\n\nEstas son tus cotizaciones pendientes y vigentes (validez ${validityDays} días):\n\n${textLines.join("\n\n")}\n\nSeguros Constitución.`;
+
+  return sendEmailSafely({
+    to,
+    subject: "Tus cotizaciones vigentes listas para emitir - Seguros Constitución",
+    text,
+    html,
+    context: "EmisionMailer.sendPendingQuotesDigestEmail",
   });
 };
 
@@ -279,4 +384,5 @@ export default {
   sendWelcomeCredentialsEmail,
   sendPaymentConfirmedExistingUserEmail,
   sendQuoteResumeEmail,
+  sendPendingQuotesDigestEmail,
 };
