@@ -5,6 +5,7 @@ import {
   createMailPreviewRouter,
   isMailPreviewEnabled,
   rewriteCidAssetsForPreview,
+  applyPreviewTheme,
 } from "../../src/mail/previewRouter.js";
 import { PREVIEW_TEMPLATE_LIST } from "../../src/mail/previewFixtures.js";
 import { LOGO_CID, LOGO_FILENAME } from "../../src/mail/mailConfig.js";
@@ -118,5 +119,45 @@ describe("Mail Preview - Visor local de plantillas", () => {
     expect(
       rewriteCidAssetsForPreview(`<img src="cid:${LOGO_CID}">`, ""),
     ).toBe(`<img src="/assets/${LOGO_FILENAME}">`);
+  });
+
+  test("[S008-MPR] applyPreviewTheme debería alternar dark, light y auto sobre media query prefers-color-scheme", () => {
+    const css = "@media (prefers-color-scheme: dark) { .mail-card { background: #131f33; } }";
+    expect(applyPreviewTheme(css, "dark")).toContain("@media all");
+    expect(applyPreviewTheme(css, "light")).toContain("@media not all");
+    expect(applyPreviewTheme(css, "auto")).toContain(
+      "@media (prefers-color-scheme: dark)",
+    );
+  });
+
+  test("[S009-MPR] debería renderizar temas dark/light, meta color-scheme y tabla móvil responsiva", async () => {
+    const app = buildApp("/dev/mail-preview");
+
+    const shell = await request(app).get("/dev/mail-preview");
+    expect(shell.text).toContain("Mobile (412px)");
+    expect(shell.text).toContain("Claro");
+    expect(shell.text).toContain("Oscuro");
+    expect(shell.text).toContain("85%");
+
+    const darkReset = await request(app).get(
+      "/dev/mail-preview/password-reset?theme=dark",
+    );
+    expect(darkReset.status).toBe(200);
+    expect(darkReset.text).toContain('name="color-scheme" content="light dark"');
+    expect(darkReset.text).toContain("@media all");
+    expect(darkReset.text).toContain("mail-logo-wrap");
+
+    const lightReset = await request(app).get(
+      "/dev/mail-preview/password-reset?theme=light",
+    );
+    expect(lightReset.status).toBe(200);
+    expect(lightReset.text).toContain("@media not all");
+
+    const darkDigest = await request(app).get(
+      "/dev/mail-preview/pending-quotes-digest?theme=dark",
+    );
+    expect(darkDigest.status).toBe(200);
+    expect(darkDigest.text).toContain("mail-digest-table");
+    expect(darkDigest.text).toContain('data-label="Prima"');
   });
 });

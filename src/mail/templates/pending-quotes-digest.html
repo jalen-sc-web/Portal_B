@@ -1,14 +1,14 @@
-<h1 style="font-size: 19px; color: #1f3c6e; margin: 0 0 8px 0; line-height: 1.3;">Tus cotizaciones vigentes</h1>
-<p style="font-size: 13px; line-height: 1.5; color: #526077; margin: 0 0 10px 0;">
-  Hola <strong style="color: #1e3354;">{{nombre}}</strong>, estas son tus cotizaciones pendientes y válidas (máximo <strong style="color: #1e3354;">{{validityDays}} días</strong> desde su creación):
+<h1 class="mail-title" style="font-size: 19px; color: #1f3c6e; margin: 0 0 8px 0; line-height: 1.3;">Tus cotizaciones vigentes</h1>
+<p class="mail-text" style="font-size: 13px; line-height: 1.5; color: #526077; margin: 0 0 10px 0;">
+  Hola <strong class="mail-strong" style="color: #1e3354;">{{nombre}}</strong>, estas son tus cotizaciones pendientes y válidas (máximo <strong class="mail-strong" style="color: #1e3354;">{{validityDays}} días</strong> desde su creación):
 </p>
 {{#each groups}}
 {{> digest-group}}
 {{else}}
-<p style="font-size: 13px; line-height: 1.5; color: #526077; margin: 16px 0;">
+<p class="mail-text" style="font-size: 13px; line-height: 1.5; color: #526077; margin: 16px 0;">
   No tienes cotizaciones vigentes pendientes por emitir en este momento.
 </p>
 {{/each}}
-<p style="font-size: 12px; line-height: 1.5; color: #7e8da3; margin: 20px 0 0 0;">
+<p class="mail-muted" style="font-size: 12px; line-height: 1.5; color: #7e8da3; margin: 20px 0 0 0;">
   Si no solicitaste este correo, puedes ignorarlo de forma segura.
 </p>

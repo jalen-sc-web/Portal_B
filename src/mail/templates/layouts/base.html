@@ -3,18 +3,176 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <meta name="supported-color-schemes" content="light dark">
   <title>{{subject}}</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      supported-color-schemes: light dark;
+    }
+
+    @media only screen and (max-width: 600px) {
+      .mail-outer-td {
+        padding: 12px 8px !important;
+      }
+      .mail-card-td {
+        padding: 20px 16px !important;
+      }
+      .mail-title {
+        font-size: 18px !important;
+      }
+      .mail-cta-btn {
+        display: block !important;
+        width: 100% !important;
+        box-sizing: border-box !important;
+        text-align: center !important;
+      }
+    }
+
+    @media only screen and (max-width: 560px) {
+      .mail-digest-table,
+      .mail-digest-table tbody,
+      .mail-digest-table tr,
+      .mail-digest-table td {
+        display: block !important;
+        width: 100% !important;
+        box-sizing: border-box !important;
+      }
+      .mail-digest-table thead {
+        display: none !important;
+      }
+      .mail-digest-row {
+        padding: 12px !important;
+        border-bottom: 1px solid #e3ebf5 !important;
+      }
+      .mail-digest-row:last-child {
+        border-bottom: none !important;
+      }
+      .mail-digest-cell {
+        padding: 3px 0 !important;
+        border-bottom: none !important;
+        text-align: left !important;
+        white-space: normal !important;
+      }
+      .mail-digest-cell[data-label]::before {
+        content: attr(data-label) ": ";
+        font-weight: 600;
+        color: #64748b;
+      }
+      .mail-digest-action {
+        padding: 10px 0 2px 0 !important;
+        border-bottom: none !important;
+        text-align: left !important;
+      }
+      .mail-digest-btn {
+        display: block !important;
+        width: 100% !important;
+        box-sizing: border-box !important;
+        text-align: center !important;
+        padding: 9px 14px !important;
+      }
+    }
+
+    @media (prefers-color-scheme: dark) {
+      body,
+      .mail-body,
+      .mail-wrapper {
+        background-color: #0b1220 !important;
+        color: #e2e8f0 !important;
+      }
+      .mail-card {
+        background-color: #131f33 !important;
+        border-color: #24344d !important;
+        box-shadow: none !important;
+      }
+      .mail-divider {
+        border-color: #24344d !important;
+      }
+      .mail-logo-wrap {
+        background-color: #f8fafc !important;
+        padding: 8px 12px !important;
+        border-radius: 8px !important;
+        display: inline-block !important;
+      }
+      .mail-title {
+        color: #f8fafc !important;
+      }
+      .mail-strong {
+        color: #f1f5f9 !important;
+      }
+      .mail-text {
+        color: #cbd5e1 !important;
+      }
+      .mail-muted {
+        color: #94a3b8 !important;
+      }
+      .mail-link {
+        color: #93c5fd !important;
+      }
+      .mail-box {
+        background-color: #1b2b44 !important;
+        border-color: #2d4366 !important;
+      }
+      .mail-box-title {
+        color: #93c5fd !important;
+      }
+      .mail-code {
+        background-color: #0f1b2e !important;
+        color: #93c5fd !important;
+        border: 1px solid #2d4366 !important;
+      }
+      .mail-cta-btn,
+      .mail-digest-btn {
+        background-color: #2563eb !important;
+        color: #ffffff !important;
+      }
+      .mail-group-title {
+        color: #93c5fd !important;
+      }
+      .mail-group-count {
+        color: #94a3b8 !important;
+      }
+      .mail-digest-table {
+        border-color: #24344d !important;
+        background-color: #16243b !important;
+      }
+      .mail-digest-thead {
+        background-color: #1b2b44 !important;
+      }
+      .mail-digest-th {
+        color: #cbd5e1 !important;
+        border-bottom-color: #2d4366 !important;
+      }
+      .mail-digest-row {
+        border-bottom-color: #24344d !important;
+      }
+      .mail-digest-cell {
+        border-bottom-color: #24344d !important;
+        color: #cbd5e1 !important;
+      }
+      .mail-digest-plan {
+        color: #f8fafc !important;
+      }
+      .mail-digest-prima {
+        color: #93c5fd !important;
+      }
+      .mail-digest-cell[data-label]::before {
+        color: #94a3b8 !important;
+      }
+    }
+  </style>
 </head>
-<body style="margin: 0; padding: 0; background-color: #f4f6fa; font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; color: #1e3354;">
+<body class="mail-body" style="margin: 0; padding: 0; background-color: #f4f6fa; font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; color: #1e3354;">
   {{#if preheader}}
   <div style="display: none; max-height: 0; overflow: hidden; opacity: 0; mso-hide: all; font-size: 1px; line-height: 1px; color: #f4f6fa;">{{preheader}}</div>
   {{/if}}
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #f4f6fa; width: 100%; border-collapse: collapse;">
+  <table role="presentation" class="mail-wrapper" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #f4f6fa; width: 100%; border-collapse: collapse;">
     <tr>
-      <td align="center" style="padding: 24px 12px;">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width: {{#if cardMaxWidth}}{{cardMaxWidth}}{{else}}560px{{/if}}; width: 100%; background-color: #ffffff; border-radius: 12px; border: 1px solid #e6ecf5; box-shadow: 0 4px 20px rgba(16, 58, 113, 0.06); border-collapse: separate;">
+      <td align="center" class="mail-outer-td" style="padding: 24px 12px;">
+        <table role="presentation" class="mail-card" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width: {{#if cardMaxWidth}}{{cardMaxWidth}}{{else}}560px{{/if}}; width: 100%; background-color: #ffffff; border-radius: 12px; border: 1px solid #e6ecf5; box-shadow: 0 4px 20px rgba(16, 58, 113, 0.06); border-collapse: separate;">
           <tr>
-            <td style="padding: 32px;">
+            <td class="mail-card-td" style="padding: 32px;">
               {{> header}}
               {{{body}}}
               {{> footer}}
