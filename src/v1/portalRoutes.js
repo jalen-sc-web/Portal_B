@@ -1,6 +1,7 @@
 import express from "express";
 import portalController from "../controllers/portalController.js";
 import quoteController from "../controllers/quoteController.js";
+import policyController from "../controllers/policyController.js";
 import { verifyToken } from "../middlewares/authMiddleware.js";
 import { createRateLimiter } from "../middlewares/rateLimiter.js";
 
@@ -66,6 +67,8 @@ router
       sendResumeLinkLimiter,
       portalController.sendQuoteResumeLink,
     )
-    .get("/cotizaciones/:id", verifyToken, quoteController.getQuoteById);
+    .get("/cotizaciones/:id", verifyToken, quoteController.getQuoteById)
+    .get("/polizas/asegurado", verifyToken, policyController.getInsuredPolicies)
+    .get("/polizas/:idepol", verifyToken, policyController.getPolicyById);
 
 export default router;
