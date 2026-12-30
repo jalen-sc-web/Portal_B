@@ -151,23 +151,45 @@ const buildEmptyListResult = () => ({
   products: [],
 });
 
-const buildUserScopeClause = (tables, bindName = "numid") => `
-  p.TIPOCOTPOL = 'P'
-  AND (
-    p.CODCLI IN (
-      SELECT cl_scope.CODCLI
-      FROM ${tables.cliente} cl_scope
-      WHERE cl_scope.NUMID = :${bindName}
-    )
-    OR EXISTS (
-      SELECT 1
-      FROM ${tables.asegurado} a_u
-      JOIN ${tables.cliente} cl_u ON cl_u.CODCLI = a_u.CODCLI
-      WHERE a_u.IDEPOL = p.IDEPOL
-        AND cl_u.NUMID = :${bindName}
-    )
+const buildUserPoliciesCte = (tables, bindName = "numid") => `
+  WITH user_cli AS (
+    SELECT /*+ MATERIALIZE */ cl_scope.CODCLI
+    FROM ${tables.cliente} cl_scope
+    WHERE cl_scope.NUMID = :${bindName}
+  ),
+  user_pols AS (
+    SELECT p_t.IDEPOL, 1 AS IS_TIT
+    FROM ${tables.poliza} p_t
+    JOIN user_cli uc_t ON uc_t.CODCLI = p_t.CODCLI
+    WHERE p_t.TIPOCOTPOL = 'P'
+    UNION ALL
+    SELECT a_u.IDEPOL, 0 AS IS_TIT
+    FROM ${tables.asegurado} a_u
+    JOIN user_cli uc_a ON uc_a.CODCLI = a_u.CODCLI
+  ),
+  dedup_pols AS (
+    SELECT IDEPOL, MAX(IS_TIT) AS IS_TIT
+    FROM user_pols
+    GROUP BY IDEPOL
   )
 `;
+
+const buildProductsFromMetaRows = (rows = []) => {
+  const byCode = new Map();
+  for (const row of rows) {
+    const code = cleanText(row.CODPROD);
+    if (!code || byCode.has(code)) continue;
+    const descProd = cleanText(row.DESCPROD);
+    byCode.set(code, {
+      codProd: code,
+      label: formatProductLabel(code, descProd),
+      descProd: descProd || formatProductLabel(code, descProd),
+    });
+  }
+  return Array.from(byCode.values()).sort((a, b) =>
+    a.codProd.localeCompare(b.codProd),
+  );
+};
 
 const getTables = () => ({
   poliza: acselTable("POLIZA"),
@@ -414,9 +436,9 @@ export const getPoliciesByInsured = async ({
   const offset = (safePage - 1) * safePageSize;
 
   const tables = getTables();
-  const userScopeClause = buildUserScopeClause(tables, "numid");
+  const userPoliciesCte = buildUserPoliciesCte(tables, "numid");
 
-  const conditions = [userScopeClause];
+  const conditions = ["p.TIPOCOTPOL = 'P'"];
   const binds = { numid: parsedNumId };
 
   const statusNormalized = cleanText(status || "MAIN").toUpperCase();
@@ -436,11 +458,12 @@ export const getPoliciesByInsured = async ({
   }
 
   const searchNormalized = cleanText(search).toUpperCase();
-  if (searchNormalized) {
+  const hasSearch = Boolean(searchNormalized);
+  if (hasSearch) {
     conditions.push(`(
-      UPPER(NVL(pr.DESCPROD, '')) LIKE :search
-      OR UPPER(NVL(plan_info.DESCPLANPROD, '')) LIKE :search
-      OR UPPER(TRIM(NVL(t_tit.NOMTER, '') || ' ' || NVL(t_tit.APETER, ''))) LIKE :search
+      UPPER(NVL(pr_s.DESCPROD, '')) LIKE :search
+      OR UPPER(NVL(plan_s.DESCPLANPROD, '')) LIKE :search
+      OR UPPER(TRIM(NVL(t_s.NOMTER, '') || ' ' || NVL(t_s.APETER, ''))) LIKE :search
       OR (
         UPPER(TRIM(p.STSPOL)) <> 'VAL'
         AND (
@@ -455,52 +478,72 @@ export const getPoliciesByInsured = async ({
   const whereClause = `WHERE ${conditions.join(" AND ")}`;
   const planLookupSql = buildPlanLookupSql(tables);
   const aggregatesSql = buildAggregatesSql(tables);
+  const searchJoinsSql = hasSearch
+    ? `
+      LEFT JOIN ${tables.producto} pr_s ON pr_s.CODPROD = p.CODPROD
+      LEFT JOIN ${tables.cliente} cl_s ON cl_s.CODCLI = p.CODCLI
+      LEFT JOIN ${tables.tercero} t_s
+        ON t_s.TIPOID = cl_s.TIPOID
+       AND t_s.NUMID = cl_s.NUMID
+       AND t_s.DVID = cl_s.DVID
+      ${planLookupSql.replace(") plan_info", ") plan_s")}
+    `
+    : "";
 
   let connection;
   try {
     connection = await getAcselConnection();
 
-    // 1. Estadísticas globales por estatus (sin filtros de búsqueda/página)
-    const statsSql = `
-      SELECT UPPER(TRIM(p.STSPOL)) AS STSPOL, COUNT(*) AS CNT
-      FROM ${tables.poliza} p
-      WHERE ${userScopeClause}
-      GROUP BY UPPER(TRIM(p.STSPOL))
-    `;
-    const statsRes = await connection.execute(
-      statsSql,
-      { numid: parsedNumId },
-      { outFormat: oracledb.OUT_FORMAT_OBJECT },
-    );
-    const stats = computeStatsFromRows(statsRes?.rows || []);
-
-    // 2. Catálogo de productos del usuario
-    const productsSql = `
-      SELECT DISTINCT TRIM(p.CODPROD) AS CODPROD, pr.DESCPROD
-      FROM ${tables.poliza} p
+    // 1. Consulta unificada y ligera de estadísticas globales + productos (vía índices CTE)
+    const metaSql = `
+      ${userPoliciesCte}
+      SELECT
+        UPPER(TRIM(p.STSPOL)) AS STSPOL,
+        TRIM(p.CODPROD) AS CODPROD,
+        pr.DESCPROD,
+        COUNT(*) AS CNT
+      FROM dedup_pols dp
+      JOIN ${tables.poliza} p
+        ON p.IDEPOL = dp.IDEPOL
+       AND p.TIPOCOTPOL = 'P'
       LEFT JOIN ${tables.producto} pr ON pr.CODPROD = p.CODPROD
-      WHERE ${userScopeClause}
-      ORDER BY TRIM(p.CODPROD)
+      GROUP BY UPPER(TRIM(p.STSPOL)), TRIM(p.CODPROD), pr.DESCPROD
     `;
-    const productsRes = await connection.execute(
-      productsSql,
+    const metaRes = await connection.execute(
+      metaSql,
       { numid: parsedNumId },
       { outFormat: oracledb.OUT_FORMAT_OBJECT },
     );
-    const products = (productsRes?.rows || [])
-      .filter((r) => cleanText(r.CODPROD))
-      .map((r) => {
-        const code = cleanText(r.CODPROD);
-        const descProd = cleanText(r.DESCPROD);
-        return {
-          codProd: code,
-          label: formatProductLabel(code, descProd),
-          descProd: descProd || formatProductLabel(code, descProd),
-        };
-      });
+    const metaRows = metaRes?.rows || [];
+    const stats = computeStatsFromRows(metaRows);
+    const products = buildProductsFromMetaRows(metaRows);
 
-    // 3. Listado paginado con agregados
+    // 2. Paginar PRIMERO sobre dedup_pols y calcular agregados SOLO para las filas de la página
     const listSql = `
+      ${userPoliciesCte},
+      paged AS (
+        SELECT
+          p.IDEPOL,
+          CASE WHEN dp.IS_TIT = 1 THEN 'TITULAR' ELSE 'ASEGURADO' END AS RELACION,
+          COUNT(*) OVER() AS TOTAL_FILTERED,
+          ROW_NUMBER() OVER (
+            ORDER BY
+              CASE UPPER(TRIM(p.STSPOL))
+                WHEN 'ACT' THEN 1
+                WHEN 'VAL' THEN 2
+                WHEN 'ANU' THEN 3
+                ELSE 4
+              END ASC,
+              p.FECINIVIG DESC NULLS LAST,
+              p.IDEPOL DESC
+          ) AS RN
+        FROM dedup_pols dp
+        JOIN ${tables.poliza} p ON p.IDEPOL = dp.IDEPOL
+        ${searchJoinsSql}
+        ${whereClause}
+        ORDER BY RN ASC
+        OFFSET :offset ROWS FETCH NEXT :pageSize ROWS ONLY
+      )
       SELECT
         p.IDEPOL,
         p.CODPOL,
@@ -524,17 +567,11 @@ export const getPoliciesByInsured = async ({
         plan_info.CODPLAN,
         plan_info.REVPLAN,
         plan_info.DESCPLANPROD,
-        CASE
-          WHEN p.CODCLI IN (
-            SELECT cl_r.CODCLI
-            FROM ${tables.cliente} cl_r
-            WHERE cl_r.NUMID = :numid
-          ) THEN 'TITULAR'
-          ELSE 'ASEGURADO'
-        END AS RELACION,
+        pg.RELACION,
         ${aggregatesSql},
-        COUNT(*) OVER() AS TOTAL_FILTERED
-      FROM ${tables.poliza} p
+        pg.TOTAL_FILTERED
+      FROM paged pg
+      JOIN ${tables.poliza} p ON p.IDEPOL = pg.IDEPOL
       LEFT JOIN ${tables.producto} pr ON pr.CODPROD = p.CODPROD
       LEFT JOIN ${tables.cliente} cl_tit ON cl_tit.CODCLI = p.CODCLI
       LEFT JOIN ${tables.tercero} t_tit
@@ -548,17 +585,7 @@ export const getPoliciesByInsured = async ({
         ON lv_fp.TIPOLVAL = 'FORMPAGO'
        AND UPPER(TRIM(lv_fp.CODLVAL)) = UPPER(TRIM(p.CODFORMPAGO))
       ${planLookupSql}
-      ${whereClause}
-      ORDER BY
-        CASE UPPER(TRIM(p.STSPOL))
-          WHEN 'ACT' THEN 1
-          WHEN 'VAL' THEN 2
-          WHEN 'ANU' THEN 3
-          ELSE 4
-        END ASC,
-        p.FECINIVIG DESC NULLS LAST,
-        p.IDEPOL DESC
-      OFFSET :offset ROWS FETCH NEXT :pageSize ROWS ONLY
+      ORDER BY pg.RN ASC
     `;
 
     const listBinds = {
@@ -576,15 +603,11 @@ export const getPoliciesByInsured = async ({
     // Fallback si el offset cae fuera de rango pero podrían existir registros
     if (rows.length === 0 && offset > 0) {
       const countSql = `
+        ${userPoliciesCte}
         SELECT COUNT(*) AS CNT
-        FROM ${tables.poliza} p
-        LEFT JOIN ${tables.producto} pr ON pr.CODPROD = p.CODPROD
-        LEFT JOIN ${tables.cliente} cl_tit ON cl_tit.CODCLI = p.CODCLI
-        LEFT JOIN ${tables.tercero} t_tit
-          ON t_tit.TIPOID = cl_tit.TIPOID
-         AND t_tit.NUMID = cl_tit.NUMID
-         AND t_tit.DVID = cl_tit.DVID
-        ${planLookupSql}
+        FROM dedup_pols dp
+        JOIN ${tables.poliza} p ON p.IDEPOL = dp.IDEPOL
+        ${searchJoinsSql}
         ${whereClause}
       `;
       const countRes = await connection.execute(countSql, binds, {
@@ -636,20 +659,23 @@ export const getPolicyDetail = async ({ idepol, numid, allowAny = false } = {}) 
 
   const scopeConditions = ["p.IDEPOL = :idepol", "p.TIPOCOTPOL = 'P'"];
   const headerBinds = { idepol: parsedIdePol };
+  const userCliCte =
+    parsedNumId !== null
+      ? `WITH user_cli AS (
+           SELECT /*+ MATERIALIZE */ cl_scope.CODCLI
+           FROM ${tables.cliente} cl_scope
+           WHERE cl_scope.NUMID = :numid
+         )`
+      : "";
 
   if (!allowAny) {
     scopeConditions.push(`(
-      p.CODCLI IN (
-        SELECT cl_scope.CODCLI
-        FROM ${tables.cliente} cl_scope
-        WHERE cl_scope.NUMID = :numid
-      )
+      p.CODCLI IN (SELECT CODCLI FROM user_cli)
       OR EXISTS (
         SELECT 1
         FROM ${tables.asegurado} a_u
-        JOIN ${tables.cliente} cl_u ON cl_u.CODCLI = a_u.CODCLI
         WHERE a_u.IDEPOL = p.IDEPOL
-          AND cl_u.NUMID = :numid
+          AND a_u.CODCLI IN (SELECT CODCLI FROM user_cli)
       )
     )`);
     headerBinds.numid = parsedNumId;
@@ -660,11 +686,7 @@ export const getPolicyDetail = async ({ idepol, numid, allowAny = false } = {}) 
   const relacionSql =
     parsedNumId !== null
       ? `CASE
-           WHEN p.CODCLI IN (
-             SELECT cl_r.CODCLI
-             FROM ${tables.cliente} cl_r
-             WHERE cl_r.NUMID = :numid
-           ) THEN 'TITULAR'
+           WHEN p.CODCLI IN (SELECT CODCLI FROM user_cli) THEN 'TITULAR'
            ELSE 'ASEGURADO'
          END`
       : `'TITULAR'`;
@@ -673,8 +695,9 @@ export const getPolicyDetail = async ({ idepol, numid, allowAny = false } = {}) 
   try {
     connection = await getAcselConnection();
 
-    // 1. Cabecera de la póliza
+    // 1. Cabecera de la póliza (usa PK_POLIZA + ID_CLIENTE_02 + ID_ASEGURADO_06)
     const headerSql = `
+      ${userCliCte}
       SELECT
         p.IDEPOL,
         p.CODPOL,

@@ -108,24 +108,18 @@ describe("Policies DB - Capa de Acceso a Datos CONSSEG (Mocks)", () => {
 
   test("[S004-DPOL] Debe listar pólizas con filtro MAIN por defecto, calcular stats globales y ocultar NUMPOL en VAL", async () => {
     mockConnection.execute
-      // 1. stats
+      // 1. consulta unificada stats + products
       .mockResolvedValueOnce({
         rows: [
-          { STSPOL: "ACT", CNT: 2 },
-          { STSPOL: "VAL", CNT: 1 },
-          { STSPOL: "ANU", CNT: 1 },
-          { STSPOL: "REN", CNT: 3 },
-          { STSPOL: "MOD", CNT: 1 },
+          { STSPOL: "ACT", CODPROD: "1007", DESCPROD: "H.C.M. INDIVIDUAL", CNT: 1 },
+          { STSPOL: "ACT", CODPROD: "1010", DESCPROD: "SERVICIOS FUNERARIOS INDIVIDUAL", CNT: 1 },
+          { STSPOL: "VAL", CODPROD: "1007", DESCPROD: "H.C.M. INDIVIDUAL", CNT: 1 },
+          { STSPOL: "ANU", CODPROD: "1010", DESCPROD: "SERVICIOS FUNERARIOS INDIVIDUAL", CNT: 1 },
+          { STSPOL: "REN", CODPROD: "1007", DESCPROD: "H.C.M. INDIVIDUAL", CNT: 3 },
+          { STSPOL: "MOD", CODPROD: "1007", DESCPROD: "H.C.M. INDIVIDUAL", CNT: 1 },
         ],
       })
-      // 2. products
-      .mockResolvedValueOnce({
-        rows: [
-          { CODPROD: "1007", DESCPROD: "H.C.M. INDIVIDUAL" },
-          { CODPROD: "1010", DESCPROD: "SERVICIOS FUNERARIOS INDIVIDUAL" },
-        ],
-      })
-      // 3. list
+      // 2. listado paginado con CTE
       .mockResolvedValueOnce({
         rows: [
           {
@@ -267,9 +261,16 @@ describe("Policies DB - Capa de Acceso a Datos CONSSEG (Mocks)", () => {
     expect(result.items[2].moneda).toBe("BS");
     expect(result.items[2].simboloMoneda).toBe("Bs.");
 
-    // SQL de listado usa filtro MAIN y protege NUMPOL cuando STSPOL = 'VAL'
-    const listCallSql = mockConnection.execute.mock.calls[2][0];
-    const listCallBinds = mockConnection.execute.mock.calls[2][1];
+    // Solo 2 consultas (meta unificada + listado paginado con CTE)
+    expect(mockConnection.execute).toHaveBeenCalledTimes(2);
+
+    // SQL de listado usa CTE indexado (user_cli, UNION ALL, paged), filtro MAIN y protege NUMPOL cuando STSPOL = 'VAL'
+    const listCallSql = mockConnection.execute.mock.calls[1][0];
+    const listCallBinds = mockConnection.execute.mock.calls[1][1];
+    expect(listCallSql).toContain("WITH user_cli AS");
+    expect(listCallSql).toContain("UNION ALL");
+    expect(listCallSql).toContain("paged AS");
+    expect(listCallSql).not.toContain("OR EXISTS");
     expect(listCallSql).toContain("UPPER(TRIM(p.STSPOL)) IN ('ACT', 'VAL', 'ANU')");
     expect(listCallSql).toContain("UPPER(TRIM(p.STSPOL)) <> 'VAL'");
     expect(listCallBinds.numid).toBe(27941043);
@@ -281,14 +282,13 @@ describe("Policies DB - Capa de Acceso a Datos CONSSEG (Mocks)", () => {
     const setupEmptyQueries = () => {
       mockConnection.execute
         .mockResolvedValueOnce({ rows: [] })
-        .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({ rows: [] });
     };
 
     // OTHER
     setupEmptyQueries();
     await getPoliciesByInsured({ numid: 27941043, status: "OTHER" });
-    expect(mockConnection.execute.mock.calls[2][0]).toContain(
+    expect(mockConnection.execute.mock.calls[1][0]).toContain(
       "UPPER(TRIM(p.STSPOL)) NOT IN ('ACT', 'VAL', 'ANU')",
     );
 
@@ -296,7 +296,7 @@ describe("Policies DB - Capa de Acceso a Datos CONSSEG (Mocks)", () => {
     // ALL
     setupEmptyQueries();
     await getPoliciesByInsured({ numid: 27941043, status: "ALL" });
-    const allSql = mockConnection.execute.mock.calls[2][0];
+    const allSql = mockConnection.execute.mock.calls[1][0];
     expect(allSql).not.toContain("IN ('ACT', 'VAL', 'ANU')");
     expect(allSql).not.toContain("NOT IN ('ACT', 'VAL', 'ANU')");
     expect(allSql).not.toContain("UPPER(TRIM(p.STSPOL)) = :statusFilter");
@@ -305,10 +305,10 @@ describe("Policies DB - Capa de Acceso a Datos CONSSEG (Mocks)", () => {
     // REN
     setupEmptyQueries();
     await getPoliciesByInsured({ numid: 27941043, status: "ren" });
-    expect(mockConnection.execute.mock.calls[2][0]).toContain(
+    expect(mockConnection.execute.mock.calls[1][0]).toContain(
       "UPPER(TRIM(p.STSPOL)) = :statusFilter",
     );
-    expect(mockConnection.execute.mock.calls[2][1].statusFilter).toBe("REN");
+    expect(mockConnection.execute.mock.calls[1][1].statusFilter).toBe("REN");
   });
 
   test("[S006-DPOL] getPolicyDetail debe retornar null si no existe o no pertenece al usuario", async () => {
