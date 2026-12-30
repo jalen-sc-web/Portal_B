@@ -8,6 +8,7 @@ import v1PortalRouter from './v1/portalRoutes.js';
 import v1AuthRoutes from './v1/authRoutes.js';
 import v1EmisionRouter from './v1/emisionRoutes.js';
 import emisionCronService from './services/emision/emisionCronService.js';
+import quoteExpirationCronService from './services/quoteExpirationCronService.js';
 import { notFoundHandler, errorHandler } from './middlewares/errorMiddleware.js';
 import { apiReference } from '@scalar/express-api-reference';
 import { openApiSpec } from './config/swagger.js';
@@ -92,6 +93,7 @@ async function startApplication() {
     try {
         await initializePool();        
         emisionCronService.start();
+        quoteExpirationCronService.start();
         app.listen(PORT, () => {
             logger.info(`API (HTTP) escuchando en puerto ${PORT}`, 'Bootstrap', { port: PORT });
         });
@@ -106,6 +108,7 @@ async function startApplication() {
 const handleShutdown = async (signal) => {
     logger.info(`Señal ${signal} recibida, cerrando aplicación`, 'Bootstrap', { signal });
     emisionCronService.stop();
+    quoteExpirationCronService.stop();
     await logger.shutdown();
     await closePoolAndExit();
     process.exit(0);

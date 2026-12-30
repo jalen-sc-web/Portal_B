@@ -2558,6 +2558,129 @@ const getValidPendingQuotesByEmail = async ({ email, validityDays = 10 }) => {
   }
 };
 
+const getLatestExpiredQuoteByEmail = async ({ email, validityDays = 10 }) => {
+  const cleanEmail = String(email || "").trim().toUpperCase();
+  if (!cleanEmail) {
+    return { data: null };
+  }
+
+  const days =
+    Number.isFinite(Number(validityDays)) && Number(validityDays) > 0
+      ? Number(validityDays)
+      : 10;
+
+  let connection;
+  try {
+    connection = await getPortalConnection();
+
+    const buildSql = (withFunTable) => {
+      const planSelect = withFunTable
+        ? `COALESCE(CASE WHEN c.CODPROD = '1010' THEN f.NOMBREPLAN ELSE h.NOMBREPLAN END, h.NOMBREPLAN) AS NOMBREPLAN`
+        : `h.NOMBREPLAN`;
+      const funJoin = withFunTable
+        ? `LEFT JOIN ${portalTable("COTIZACION_FUN")} f ON f.CODCOTI = c.CODCOTI`
+        : "";
+
+      return `
+        SELECT
+          c.CODCOTI,
+          c.CODCOTI_REF,
+          c.CODPROD,
+          c.NOMBRE_ASEG,
+          c.EMAIL,
+          c.PRIMA,
+          c.SUMA_ASEG,
+          c.STSCOT,
+          c.FECHACREA,
+          ${planSelect}
+        FROM ${portalTable("COTIZACIONES")} c
+        LEFT JOIN ${portalTable("COTIZACION_HCM")} h ON h.CODCOTI = c.CODCOTI
+        ${funJoin}
+        WHERE UPPER(TRIM(c.EMAIL)) = :email
+          AND c.IDEPOL IS NULL
+          AND (
+            UPPER(NVL(c.STSCOT, 'VAL')) = 'VEN'
+            OR (
+              c.FECHACREA IS NOT NULL
+              AND c.FECHACREA < SYSTIMESTAMP - NUMTODSINTERVAL(:validityDays, 'DAY')
+            )
+          )
+        ORDER BY c.FECHACREA DESC, c.CODCOTI DESC
+        FETCH FIRST 1 ROWS ONLY
+      `;
+    };
+
+    let result;
+    try {
+      result = await connection.execute(
+        buildSql(true),
+        { email: cleanEmail, validityDays: days },
+        { outFormat: oracledb.OUT_FORMAT_OBJECT },
+      );
+    } catch (err) {
+      const msg = String(err?.message || "");
+      if (err?.errorNum === 942 || msg.includes("ORA-00942")) {
+        logger.warn(
+          "Tabla COTIZACION_FUN no disponible; usando fallback a COTIZACION_HCM en consulta de última cotización vencida.",
+          "PortalDB.getLatestExpiredQuoteByEmail",
+        );
+        result = await connection.execute(
+          buildSql(false),
+          { email: cleanEmail, validityDays: days },
+          { outFormat: oracledb.OUT_FORMAT_OBJECT },
+        );
+      } else {
+        throw err;
+      }
+    }
+
+    const row = result.rows?.[0];
+    if (!row) {
+      return { data: null };
+    }
+
+    const codProd = String(row.CODPROD || "");
+    return {
+      data: {
+        codCoti: Number(row.CODCOTI),
+        codCotiRef: row.CODCOTI_REF || `${codProd}-${row.CODCOTI}`,
+        codProd,
+        producto: codProd === "1010" ? "Servicios Funerarios" : "Salud HCM",
+        nombreAseg: row.NOMBRE_ASEG || "",
+        email: row.EMAIL || cleanEmail,
+        nombrePlan: row.NOMBREPLAN || null,
+        prima: Number(row.PRIMA || 0),
+        sumaAseg: Number(row.SUMA_ASEG || 0),
+        stscot: row.STSCOT || "VEN",
+        fechaCrea: row.FECHACREA || null,
+      },
+    };
+  } catch (err) {
+    logger.error(
+      "Error en base de datos al consultar última cotización vencida por correo",
+      "PortalDB.getLatestExpiredQuoteByEmail",
+      { error: serializeError(err) },
+    );
+    return {
+      data: null,
+      error: "Error en base de datos al consultar última cotización vencida.",
+      rawError: err,
+    };
+  } finally {
+    if (connection) {
+      try {
+        await connection.close();
+      } catch (closeErr) {
+        logger.error(
+          "Error al cerrar conexión WebPortal en getLatestExpiredQuoteByEmail",
+          "PortalDB.getLatestExpiredQuoteByEmail",
+          { error: serializeError(closeErr) },
+        );
+      }
+    }
+  }
+};
+
 export default {
   getOwner,
   getRolesByCedula,
@@ -2568,6 +2691,7 @@ export default {
   getQuoteHeaderByCodCoti,
   getAnyQuoteById,
   getValidPendingQuotesByEmail,
+  getLatestExpiredQuoteByEmail,
   emitPolicy,
   saveFuneralQuote,
   getFuneralQuoteById,

@@ -11,6 +11,7 @@ vi.mock('../../src/db/Portal.js', () => ({
     getQuoteHeaderByCodCoti: vi.fn(),
     getAnyQuoteById: vi.fn(),
     getValidPendingQuotesByEmail: vi.fn(),
+    getLatestExpiredQuoteByEmail: vi.fn(),
     getFuneralQuoteById: vi.fn(),
     getPolicyReceiptInfoByIdepol: vi.fn(),
     emitPolicy: vi.fn(),
@@ -631,6 +632,8 @@ describe('PortalService - Consulta de Titulares y Clientes Acsel', () => {
 
     const first = await requestPendingQuotesByEmail({ email: 'ana@correo.com' });
     expect(first.requested).toBe(true);
+    expect(first.outcome).toBe('EMAIL_SENT');
+    expect(first.emailSent).toBe(true);
     expect(first.validityDays).toBe(10);
     expect(sendPendingQuotesDigestEmail).toHaveBeenCalledTimes(1);
     expect(sendPendingQuotesDigestEmail).toHaveBeenCalledWith(
@@ -645,11 +648,47 @@ describe('PortalService - Consulta de Titulares y Clientes Acsel', () => {
       requestPendingQuotesByEmail({ email: 'ana@correo.com' })
     ).rejects.toMatchObject({ statusCode: 429 });
 
-    // Otro correo sin cotizaciones responde neutro y no envía correo
+    // Correo sin vigentes pero con última cotización vencida: informa en portal sin mandar correo ni consumir cooldown
     sendPendingQuotesDigestEmail.mockClear();
     Portal.getValidPendingQuotesByEmail.mockResolvedValueOnce({ data: [] });
+    Portal.getLatestExpiredQuoteByEmail.mockResolvedValueOnce({
+      data: {
+        codCoti: 88,
+        codCotiRef: '1007-88',
+        codProd: '1007',
+        producto: 'Salud HCM',
+        nombrePlan: 'Plan A',
+        fechaCrea: '2026-12-29T12:00:00',
+        stscot: 'VEN'
+      }
+    });
+    const expiredOnlyRes = await requestPendingQuotesByEmail({ email: 'vencida@correo.com' });
+    expect(expiredOnlyRes).toMatchObject({
+      requested: true,
+      outcome: 'ONLY_EXPIRED',
+      emailSent: false,
+      validityDays: 10,
+      latestExpiredQuote: {
+        codCoti: 88,
+        codCotiRef: '1007-88',
+        producto: 'Salud HCM',
+        fechaTexto: 'martes 29 de diciembre'
+      }
+    });
+    expect(expiredOnlyRes.message).toContain('La cotización del martes 29 de diciembre se encuentra vencida');
+    expect(sendPendingQuotesDigestEmail).not.toHaveBeenCalled();
+
+    // Otro correo sin cotizaciones vigentes ni vencidas responde neutro y no envía correo
+    sendPendingQuotesDigestEmail.mockClear();
+    Portal.getValidPendingQuotesByEmail.mockResolvedValueOnce({ data: [] });
+    Portal.getLatestExpiredQuoteByEmail.mockResolvedValueOnce({ data: null });
     const emptyRes = await requestPendingQuotesByEmail({ email: 'sin.coti@correo.com' });
-    expect(emptyRes.requested).toBe(true);
+    expect(emptyRes).toMatchObject({
+      requested: true,
+      outcome: 'NO_QUOTES',
+      emailSent: false
+    });
+    expect(emptyRes.message).toContain('No encontramos ninguna cotización asociada');
     expect(sendPendingQuotesDigestEmail).not.toHaveBeenCalled();
 
     // Correo inválido

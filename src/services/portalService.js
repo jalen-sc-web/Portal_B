@@ -1537,6 +1537,27 @@ export const sendQuoteEmailByResumeToken = async ({
   };
 };
 
+const formatExpiredQuoteDateEs = (fechaCrea, referenceDate = new Date()) => {
+  if (!fechaCrea) return "";
+  const d = fechaCrea instanceof Date ? fechaCrea : new Date(fechaCrea);
+  if (Number.isNaN(d.getTime())) return "";
+  const ref =
+    referenceDate instanceof Date ? referenceDate : new Date(referenceDate);
+  const sameYear =
+    !Number.isNaN(ref.getTime()) && d.getFullYear() === ref.getFullYear();
+
+  return new Intl.DateTimeFormat("es-ES", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    ...(sameYear ? {} : { year: "numeric" }),
+  })
+    .format(d)
+    .replace(/,/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+};
+
 export const requestPendingQuotesByEmail = async ({ email }) => {
   const cleanEmail = String(email || "").trim().toLowerCase();
   if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
@@ -1562,7 +1583,6 @@ export const requestPendingQuotesByEmail = async ({ email }) => {
     throw error;
   }
 
-  quoteEmailCooldowns.set(cleanEmail, now + getQuoteEmailCooldownMs());
   const validityDays = getQuoteValidityDays();
 
   const res = await Portal.getValidPendingQuotesByEmail({
@@ -1579,6 +1599,8 @@ export const requestPendingQuotesByEmail = async ({ email }) => {
 
   const rows = Array.isArray(res?.data) ? res.data : [];
   if (rows.length > 0) {
+    quoteEmailCooldowns.set(cleanEmail, now + getQuoteEmailCooldownMs());
+
     const enriched = rows.map((q) => {
       const link = createQuoteResumeLink({
         codCoti: q.codCoti,
@@ -1614,12 +1636,61 @@ export const requestPendingQuotesByEmail = async ({ email }) => {
         { error: serializeError(mailErr) },
       );
     }
+
+    return {
+      requested: true,
+      outcome: "EMAIL_SENT",
+      emailSent: true,
+      validityDays,
+      message: `Hemos enviado un correo con el enlace para retomar tus cotizaciones pendientes y vigentes (últimos ${validityDays} días).`,
+    };
+  }
+
+  // Sin cotizaciones vigentes: NO enviar correo y verificar si solo tiene vencidas
+  const expiredRes = await Portal.getLatestExpiredQuoteByEmail({
+    email: cleanEmail,
+    validityDays,
+  });
+  if (expiredRes?.error) {
+    logger.error(
+      "Error consultando última cotización vencida por correo",
+      "PortalService.requestPendingQuotesByEmail",
+      { error: expiredRes.error },
+    );
+  }
+
+  const expiredQuote = expiredRes?.data || null;
+  if (expiredQuote) {
+    const fechaTexto = formatExpiredQuoteDateEs(expiredQuote.fechaCrea, new Date(now));
+    const message = fechaTexto
+      ? `La cotización del ${fechaTexto} se encuentra vencida (supera los ${validityDays} días de validez), por lo que te invitamos a cotizar nuevamente.`
+      : `Tu última cotización registrada se encuentra vencida (supera los ${validityDays} días de validez), por lo que te invitamos a cotizar nuevamente.`;
+
+    return {
+      requested: true,
+      outcome: "ONLY_EXPIRED",
+      emailSent: false,
+      validityDays,
+      latestExpiredQuote: {
+        codCoti: expiredQuote.codCoti,
+        codCotiRef: expiredQuote.codCotiRef,
+        codProd: expiredQuote.codProd,
+        producto: expiredQuote.producto,
+        nombrePlan: expiredQuote.nombrePlan,
+        fechaCrea: expiredQuote.fechaCrea,
+        fechaTexto,
+      },
+      message,
+    };
   }
 
   return {
     requested: true,
+    outcome: "NO_QUOTES",
+    emailSent: false,
     validityDays,
-    message: `Si existen cotizaciones pendientes y vigentes (últimos ${validityDays} días) asociadas a este correo, te hemos enviado un mensaje con los enlaces para retomarlas.`,
+    message:
+      "No encontramos ninguna cotización asociada a este correo electrónico. Verifica la dirección ingresada o realiza una nueva cotización.",
   };
 };
 
