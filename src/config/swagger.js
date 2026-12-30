@@ -994,7 +994,7 @@ export const openApiSpec = {
         tags: ["Cotizaciones"],
         summary: "Solicitar por correo todas las cotizaciones pendientes y vigentes",
         description:
-          "Busca todas las cotizaciones no emitidas (`IDEPOL IS NULL`) y vigentes (últimos 10 días, `STSCOT` en `VAL`/`ACT`) asociadas al correo indicado y envía un correo con un enlace individual firmado a `/portal/emitir/:token` para cada una. Respuesta neutra para evitar enumeración de correos. Cooldown por correo (120 s por defecto) y rate limit 10 req / 15 min por IP.",
+          "Busca todas las cotizaciones no emitidas (`IDEPOL IS NULL`) y vigentes (últimos 10 días, `STSCOT` en `VAL`/`ACT`) asociadas al correo indicado y envía un correo con un enlace individual firmado a `/portal/emitir/:token` para cada una (`outcome: EMAIL_SENT`). Si no hay vigentes pero sí cotizaciones vencidas, no envía correo y retorna `outcome: ONLY_EXPIRED` con los datos de la última cotización vencida (`latestExpiredQuote`) para informar en pantalla. Si no existen cotizaciones asociadas, no envía correo y retorna `outcome: NO_QUOTES` con mensaje explícito de no encontrado. Cooldown por correo al enviar (120 s por defecto) y rate limit 10 req / 15 min por IP.",
         requestBody: {
           required: true,
           content: {
@@ -1011,7 +1011,7 @@ export const openApiSpec = {
         },
         responses: {
           200: {
-            description: "Solicitud procesada con mensaje neutro.",
+            description: "Solicitud procesada (`EMAIL_SENT`, `ONLY_EXPIRED` o `NO_QUOTES`).",
             content: {
               "application/json": {
                 schema: {
@@ -1022,7 +1022,26 @@ export const openApiSpec = {
                       type: "object",
                       properties: {
                         requested: { type: "boolean", example: true },
+                        outcome: {
+                          type: "string",
+                          enum: ["EMAIL_SENT", "ONLY_EXPIRED", "NO_QUOTES"],
+                          example: "ONLY_EXPIRED",
+                        },
+                        emailSent: { type: "boolean", example: false },
                         validityDays: { type: "integer", example: 10 },
+                        latestExpiredQuote: {
+                          type: "object",
+                          nullable: true,
+                          properties: {
+                            codCoti: { type: "integer", example: 1124 },
+                            codCotiRef: { type: "string", example: "1007-1124" },
+                            codProd: { type: "string", example: "1007" },
+                            producto: { type: "string", example: "Salud HCM" },
+                            nombrePlan: { type: "string", nullable: true, example: "CONSTISALUD $20.000" },
+                            fechaCrea: { type: "string", nullable: true, example: "2026-12-15T14:20:00.000Z" },
+                            fechaTexto: { type: "string", example: "martes 15 de diciembre" },
+                          },
+                        },
                         message: { type: "string" },
                       },
                     },

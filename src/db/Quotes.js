@@ -468,8 +468,47 @@ function getParentescoDescription(codParent) {
   }
 }
 
+/**
+ * Marca como vencidas ('VEN') las cotizaciones sin póliza emitida (IDEPOL IS NULL)
+ * que superen el plazo de validez configurado en días.
+ */
+export const expireOldQuotes = async ({ validityDays = 10 } = {}) => {
+  const parsedDays = Number(validityDays);
+  const days = Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : 10;
+
+  let connection;
+  try {
+    connection = await getPortalConnection();
+    const cotizTable = portalTable('COTIZACIONES');
+
+    const result = await connection.execute(
+      `UPDATE ${cotizTable}
+          SET STSCOT = 'VEN'
+        WHERE IDEPOL IS NULL
+          AND UPPER(NVL(STSCOT, 'VAL')) <> 'VEN'
+          AND FECHACREA IS NOT NULL
+          AND FECHACREA < SYSTIMESTAMP - NUMTODSINTERVAL(:validityDays, 'DAY')`,
+      { validityDays: days },
+      { autoCommit: true }
+    );
+
+    return { updatedCount: Number(result?.rowsAffected || 0) };
+  } catch (error) {
+    logger.error('Error en expireOldQuotes', 'QuotesDB.expireOldQuotes', {
+      validityDays: days,
+      error: serializeError(error)
+    });
+    throw error;
+  } finally {
+    if (connection) {
+      try { await connection.close(); } catch (e) { /* ignore */ }
+    }
+  }
+};
+
 export default {
   getQuotesByInsured,
   getQuotesByIntermediary,
-  getQuoteDetail
+  getQuoteDetail,
+  expireOldQuotes
 };
