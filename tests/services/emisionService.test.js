@@ -6,6 +6,7 @@ vi.mock("../../src/db/Portal.js", () => ({
     getEmittedQuotesByDocument: vi.fn(),
     getEmittedQuoteByCodCoti: vi.fn(),
     getPolicyReceiptInfoByIdepol: vi.fn(),
+    getQuoteHeaderByCodCoti: vi.fn(),
   },
 }));
 
@@ -580,5 +581,57 @@ describe("EmisionService", () => {
       numRecibo: "1010-100101-3001",
       modoEmision: "ORACLE",
     });
+  });
+
+  test("emitir debe ser idempotente si la cotización ya tiene IDEPOL y rechazar cotizaciones vencidas (>10 días)", async () => {
+    portalService.getQuoteDetails.mockResolvedValue({
+      found: true,
+      data: {
+        codCoti: 80,
+        codCotiRef: "1007-80",
+        codProd: "1007",
+        prima: 120,
+        sumaAseg: 10000,
+        hcmPlan: { codPlan: "01", revplan: "01", nombrePlan: "Plan A" },
+        coberturas: [],
+      },
+    });
+
+    PortalDB.getQuoteHeaderByCodCoti.mockResolvedValueOnce({
+      found: true,
+      data: {
+        CODCOTI: 80,
+        CODCOTI_REF: "1007-80",
+        CODPROD: "1007",
+        IDEPOL: 9999,
+        STSCOT: "VAL",
+        PRIMA: 120,
+      },
+    });
+    PortalDB.getPolicyReceiptInfoByIdepol.mockResolvedValueOnce({
+      data: { IDEPOL: 9999, NUMPOL: 555, STSPOL: "ACT", STSREC: "ACT", TIPOID: "V", NUMID: "19876543" },
+    });
+
+    const reused = await emisionService.emitir({ ...validBody, codCoti: 80 });
+    expect(reused.reutilizada).toBe(true);
+    expect(reused.idepol).toBe(9999);
+    expect(coreEmissionAdapter.emitirEnCore).not.toHaveBeenCalled();
+
+    const hace12Dias = new Date(Date.now() - 12 * 24 * 60 * 60 * 1000).toISOString();
+    PortalDB.getQuoteHeaderByCodCoti.mockResolvedValueOnce({
+      found: true,
+      data: {
+        CODCOTI: 81,
+        CODPROD: "1007",
+        IDEPOL: null,
+        STSCOT: "VAL",
+        FECHACREA: hace12Dias,
+      },
+    });
+
+    await expect(
+      emisionService.emitir({ ...validBody, codCoti: 81 }),
+    ).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining("vencida") });
+    expect(coreEmissionAdapter.emitirEnCore).not.toHaveBeenCalled();
   });
 });

@@ -8,14 +8,41 @@ vi.mock('../../src/db/Portal.js', () => ({
     saveQuote: vi.fn(),
     saveFuneralQuote: vi.fn(),
     getQuoteById: vi.fn(),
+    getQuoteHeaderByCodCoti: vi.fn(),
+    getAnyQuoteById: vi.fn(),
+    getValidPendingQuotesByEmail: vi.fn(),
     getFuneralQuoteById: vi.fn(),
+    getPolicyReceiptInfoByIdepol: vi.fn(),
     emitPolicy: vi.fn(),
     updateQuoteIdepol: vi.fn()
   }
 }));
 
+vi.mock('../../src/services/emision/emisionMailer.js', () => ({
+  sendQuoteResumeEmail: vi.fn().mockResolvedValue({ sent: true, messageId: 'msg-1' }),
+  sendPendingQuotesDigestEmail: vi.fn().mockResolvedValue({ sent: true, messageId: 'msg-2' }),
+  default: {
+    sendQuoteResumeEmail: vi.fn().mockResolvedValue({ sent: true, messageId: 'msg-1' }),
+    sendPendingQuotesDigestEmail: vi.fn().mockResolvedValue({ sent: true, messageId: 'msg-2' })
+  }
+}));
+
 import Portal from '../../src/db/Portal.js';
-import { getOwnerDetails, getFuneralRateDetails, emitPolicyDetails } from '../../src/services/portalService.js';
+import {
+  sendQuoteResumeEmail,
+  sendPendingQuotesDigestEmail
+} from '../../src/services/emision/emisionMailer.js';
+import {
+  getOwnerDetails,
+  getFuneralRateDetails,
+  emitPolicyDetails,
+  saveQuoteDetails,
+  getQuoteForResume,
+  resendQuoteResumeLink,
+  sendQuoteEmailByResumeToken,
+  requestPendingQuotesByEmail
+} from '../../src/services/portalService.js';
+import { signQuoteResumeToken } from '../../src/services/quoteResumeToken.js';
 
 describe('PortalService - Consulta de Titulares y Clientes Acsel', () => {
   beforeEach(() => {
@@ -289,5 +316,345 @@ describe('PortalService - Consulta de Titulares y Clientes Acsel', () => {
       })
     ).rejects.toMatchObject({ statusCode: 500, isOperational: true });
     expect(Portal.updateQuoteIdepol).not.toHaveBeenCalled();
+  });
+
+  test('[S010-PORT] saveQuoteDetails debe retornar resumeToken y resumeUrl listos para emisión', async () => {
+    Portal.saveQuote.mockResolvedValue({
+      status: true,
+      data: { codCoti: 88, codCotiRef: '1007-88' }
+    });
+
+    const res = await saveQuoteDetails({
+      codProd: '1007',
+      nombreAseg: 'MARIA LOPEZ',
+      email: 'maria@example.com',
+      prima: 120,
+      sumaAseg: 10000,
+      hcmPlan: { codProd: '1007', codPlan: '01', revplan: '01', nombrePlan: 'Plan A', prima: 120, sumaAseg: 10000 },
+      asegurados: [{ codParent: '0002', fechanac: '1990-05-05', prima: 120 }],
+      coberturas: [{ codCobert: '8064', descCobert: 'HCM', sumaAsegCob: 10000, primaCob: 120 }]
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.data.resumeToken).toBeTruthy();
+    expect(res.data.resumeUrl).toContain('/emitir/');
+  });
+
+  test('[S011-PORT] getQuoteForResume debe cubrir los 6 estados de la máquina de estados', async () => {
+    const token = signQuoteResumeToken({ codCoti: 90, codProd: '1007', email: 'a@b.com' });
+
+    // 1. INVALID_TOKEN
+    const invalidRes = await getQuoteForResume('no-valido');
+    expect(invalidRes).toMatchObject({ resumeState: 'INVALID_TOKEN', emittable: false });
+
+    // 2. READY_TO_EMIT
+    Portal.getAnyQuoteById.mockResolvedValueOnce({
+      found: true,
+      data: {
+        codCoti: 90,
+        codCotiRef: '1007-90',
+        codProd: '1007',
+        stscot: 'VAL',
+        fechaCrea: new Date().toISOString(),
+        idepol: null,
+        hcmPlan: { nombrePlan: 'Plan A' }
+      }
+    });
+    const readyRes = await getQuoteForResume(token);
+    expect(readyRes).toMatchObject({ resumeState: 'READY_TO_EMIT', emittable: true, validityDays: 10 });
+    expect(readyRes.quote.codCoti).toBe(90);
+
+    // 3. EXPIRED (> 10 días)
+    const hace12Dias = new Date(Date.now() - 12 * 24 * 60 * 60 * 1000).toISOString();
+    Portal.getAnyQuoteById.mockResolvedValueOnce({
+      found: true,
+      data: {
+        codCoti: 90,
+        codCotiRef: '1007-90',
+        codProd: '1007',
+        stscot: 'VAL',
+        fechaCrea: hace12Dias,
+        idepol: null,
+        hcmPlan: { nombrePlan: 'Plan A' }
+      }
+    });
+    const expiredRes = await getQuoteForResume(token);
+    expect(expiredRes).toMatchObject({ resumeState: 'EXPIRED', emittable: false });
+
+    // 4. IN_REVIEW
+    Portal.getAnyQuoteById.mockResolvedValueOnce({
+      found: true,
+      data: {
+        codCoti: 90,
+        codCotiRef: '1007-90',
+        codProd: '1007',
+        stscot: 'VAL',
+        fechaCrea: new Date().toISOString(),
+        idepol: 7001,
+        prima: 100
+      }
+    });
+    Portal.getPolicyReceiptInfoByIdepol.mockResolvedValueOnce({
+      data: { IDEPOL: 7001, STSPOL: 'VAL', STSREC: null, NUMID: '19876543' }
+    });
+    const reviewRes = await getQuoteForResume(token);
+    expect(reviewRes).toMatchObject({ resumeState: 'IN_REVIEW', emittable: false });
+    expect(reviewRes.emission.estatus).toBe('PRO');
+
+    // 5. PENDING_PAYMENT
+    Portal.getAnyQuoteById.mockResolvedValueOnce({
+      found: true,
+      data: {
+        codCoti: 90,
+        codCotiRef: '1007-90',
+        codProd: '1010',
+        stscot: 'VAL',
+        fechaCrea: new Date().toISOString(),
+        idepol: 7002,
+        prima: 50
+      }
+    });
+    Portal.getPolicyReceiptInfoByIdepol.mockResolvedValueOnce({
+      data: { IDEPOL: 7002, STSPOL: 'ACT', STSREC: 'ACT', NUMPOL: 123, NUMREC: 456, CODREC: 'REC', CODOFIEMI: '100101', NUMID: '19876543', TIPOID: 'V' }
+    });
+    const pendingRes = await getQuoteForResume(token);
+    expect(pendingRes).toMatchObject({ resumeState: 'PENDING_PAYMENT', emittable: false });
+    expect(pendingRes.emission.estatus).toBe('PEP');
+
+    // 6. ALREADY_PAID
+    Portal.getAnyQuoteById.mockResolvedValueOnce({
+      found: true,
+      data: {
+        codCoti: 90,
+        codCotiRef: '1007-90',
+        codProd: '1010',
+        stscot: 'EMI',
+        fechaCrea: new Date().toISOString(),
+        idepol: 7003,
+        prima: 50
+      }
+    });
+    Portal.getPolicyReceiptInfoByIdepol.mockResolvedValueOnce({
+      data: { IDEPOL: 7003, STSPOL: 'ACT', STSREC: 'COB', NUMID: '19876543' }
+    });
+    const paidRes = await getQuoteForResume(token);
+    expect(paidRes).toMatchObject({ resumeState: 'ALREADY_PAID', emittable: false });
+    expect(paidRes.emission.estatus).toBe('PAG');
+  });
+
+  test('[S012-PORT] emitPolicyDetails debe ser idempotente y rechazar cotizaciones vencidas', async () => {
+    Portal.getQuoteHeaderByCodCoti.mockResolvedValueOnce({
+      found: true,
+      data: { CODCOTI: 60, CODCOTI_REF: '1007-60', CODPROD: '1007', IDEPOL: 8888, STSCOT: 'VAL', PRIMA: 90 }
+    });
+    Portal.getPolicyReceiptInfoByIdepol.mockResolvedValueOnce({
+      data: { IDEPOL: 8888, NUMPOL: 444, STSPOL: 'ACT', STSREC: 'ACT', TIPOID: 'V', NUMID: '19876543' }
+    });
+
+    const reused = await emitPolicyDetails({
+      codCoti: 60,
+      asegurados: [{ nroase: 1, numid: '19876543' }],
+      coberturas: [{ codcobert: 'BASIC', sumaaseg: 1000, prima: 90 }]
+    });
+    expect(reused.data.reutilizada).toBe(true);
+    expect(reused.data.idepol).toBe(8888);
+    expect(Portal.emitPolicy).not.toHaveBeenCalled();
+
+    const hace15Dias = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString();
+    Portal.getQuoteHeaderByCodCoti.mockResolvedValueOnce({
+      found: true,
+      data: { CODCOTI: 61, CODPROD: '1007', IDEPOL: null, STSCOT: 'VAL', FECHACREA: hace15Dias }
+    });
+
+    await expect(
+      emitPolicyDetails({
+        codCoti: 61,
+        asegurados: [{ nroase: 1, numid: '19876543' }],
+        coberturas: [{ codcobert: 'BASIC', sumaaseg: 1000, prima: 90 }]
+      })
+    ).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('vencida') });
+    expect(Portal.emitPolicy).not.toHaveBeenCalled();
+  });
+
+  test('[S013-PORT] resendQuoteResumeLink debe generar enlace, enviar correo solo bajo demanda y validar estado', async () => {
+    // 1. Vigente con sendEmail: false -> no invoca mailer
+    Portal.getAnyQuoteById.mockResolvedValueOnce({
+      found: true,
+      data: {
+        codCoti: 90,
+        codCotiRef: '1007-90',
+        codProd: '1007',
+        nombreAseg: 'MARIA',
+        email: 'maria@correo.com',
+        prima: 120,
+        sumaAseg: 10000,
+        stscot: 'VAL',
+        fechaCrea: new Date().toISOString(),
+        idepol: null,
+        hcmPlan: { nombrePlan: 'Plan A' }
+      }
+    });
+    const linkOnly = await resendQuoteResumeLink({ codCoti: 90, sendEmail: false });
+    expect(linkOnly.resumeToken).toBeTruthy();
+    expect(linkOnly.resumeUrl).toContain('/portal/emitir/');
+    expect(linkOnly.emailSent).toBe(false);
+    expect(sendQuoteResumeEmail).not.toHaveBeenCalled();
+
+    // 2. Vigente con sendEmail: true -> invoca sendQuoteResumeEmail
+    Portal.getAnyQuoteById.mockResolvedValueOnce({
+      found: true,
+      data: {
+        codCoti: 90,
+        codCotiRef: '1007-90',
+        codProd: '1007',
+        nombreAseg: 'MARIA',
+        email: 'maria@correo.com',
+        prima: 120,
+        sumaAseg: 10000,
+        stscot: 'VAL',
+        fechaCrea: new Date().toISOString(),
+        idepol: null,
+        hcmPlan: { nombrePlan: 'Plan A' }
+      }
+    });
+    const linkWithMail = await resendQuoteResumeLink({ codCoti: 90, sendEmail: true });
+    expect(linkWithMail.emailSent).toBe(true);
+    expect(sendQuoteResumeEmail).toHaveBeenCalledTimes(1);
+
+    // 3. No encontrada -> 404
+    Portal.getAnyQuoteById.mockResolvedValueOnce({ found: false, data: null });
+    await expect(resendQuoteResumeLink({ codCoti: 999 }))
+      .rejects.toMatchObject({ statusCode: 404 });
+
+    // 4. Ya emitida -> 409
+    Portal.getAnyQuoteById.mockResolvedValueOnce({
+      found: true,
+      data: { codCoti: 91, codProd: '1007', idepol: 5000, stscot: 'VAL', fechaCrea: new Date().toISOString() }
+    });
+    await expect(resendQuoteResumeLink({ codCoti: 91 }))
+      .rejects.toMatchObject({ statusCode: 409 });
+
+    // 5. Vencida (>10 días) -> 400
+    const hace12Dias = new Date(Date.now() - 12 * 24 * 60 * 60 * 1000).toISOString();
+    Portal.getAnyQuoteById.mockResolvedValueOnce({
+      found: true,
+      data: { codCoti: 92, codProd: '1007', idepol: null, stscot: 'VAL', fechaCrea: hace12Dias }
+    });
+    await expect(resendQuoteResumeLink({ codCoti: 92 }))
+      .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('vencida') });
+  });
+
+  test('[S014-PORT] sendQuoteEmailByResumeToken debe adjuntar PDF válido y rechazar PDF inválido o token inválido', async () => {
+    const token = signQuoteResumeToken({ codCoti: 95, codProd: '1007', email: 'cliente@correo.com' });
+    const validPdfBase64 = Buffer.from('%PDF-1.4\n%test\n').toString('base64');
+
+    Portal.getAnyQuoteById.mockResolvedValueOnce({
+      found: true,
+      data: {
+        codCoti: 95,
+        codCotiRef: '1007-95',
+        codProd: '1007',
+        nombreAseg: 'CARLOS',
+        email: 'cliente@correo.com',
+        prima: 140,
+        sumaAseg: 15000,
+        stscot: 'VAL',
+        fechaCrea: new Date().toISOString(),
+        idepol: null,
+        hcmPlan: { nombrePlan: 'Plan Oro' }
+      }
+    });
+
+    const okRes = await sendQuoteEmailByResumeToken({
+      token,
+      pdfBase64: `data:application/pdf;base64,${validPdfBase64}`,
+      pdfFilename: 'cotizacion-1007-95.pdf'
+    });
+    expect(okRes.emailSent).toBe(true);
+    expect(okRes.hasAttachment).toBe(true);
+    expect(sendQuoteResumeEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: 'cliente@correo.com',
+        pdfFilename: 'cotizacion-1007-95.pdf',
+        pdfBuffer: expect.any(Buffer)
+      })
+    );
+
+    await expect(
+      sendQuoteEmailByResumeToken({ token: 'token-malo' })
+    ).rejects.toMatchObject({ statusCode: 401 });
+
+    Portal.getAnyQuoteById.mockResolvedValueOnce({
+      found: true,
+      data: {
+        codCoti: 95,
+        codProd: '1007',
+        email: 'cliente@correo.com',
+        stscot: 'VAL',
+        fechaCrea: new Date().toISOString(),
+        idepol: null
+      }
+    });
+    await expect(
+      sendQuoteEmailByResumeToken({
+        token,
+        pdfBase64: Buffer.from('NO_ES_PDF').toString('base64')
+      })
+    ).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('PDF') });
+
+    Portal.getAnyQuoteById.mockResolvedValueOnce({
+      found: true,
+      data: { codCoti: 95, codProd: '1007', email: 'cliente@correo.com', idepol: 4001 }
+    });
+    await expect(sendQuoteEmailByResumeToken({ token }))
+      .rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  test('[S015-PORT] requestPendingQuotesByEmail debe enviar digest con enlaces, responder neutro sin resultados y aplicar cooldown', async () => {
+    Portal.getValidPendingQuotesByEmail.mockResolvedValueOnce({
+      data: [
+        {
+          codCoti: 101,
+          codCotiRef: '1007-101',
+          codProd: '1007',
+          producto: 'Salud HCM',
+          nombreAseg: 'ANA PEREZ',
+          email: 'ana@correo.com',
+          nombrePlan: 'Plan A',
+          prima: 120,
+          sumaAseg: 10000,
+          stscot: 'VAL',
+          fechaCrea: new Date().toISOString()
+        }
+      ]
+    });
+
+    const first = await requestPendingQuotesByEmail({ email: 'ana@correo.com' });
+    expect(first.requested).toBe(true);
+    expect(first.validityDays).toBe(10);
+    expect(sendPendingQuotesDigestEmail).toHaveBeenCalledTimes(1);
+    expect(sendPendingQuotesDigestEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: 'ana@correo.com',
+        quotes: [expect.objectContaining({ codCotiRef: '1007-101', resumeUrl: expect.stringContaining('/portal/emitir/') })]
+      })
+    );
+
+    // Cooldown activo para el mismo correo
+    await expect(
+      requestPendingQuotesByEmail({ email: 'ana@correo.com' })
+    ).rejects.toMatchObject({ statusCode: 429 });
+
+    // Otro correo sin cotizaciones responde neutro y no envía correo
+    sendPendingQuotesDigestEmail.mockClear();
+    Portal.getValidPendingQuotesByEmail.mockResolvedValueOnce({ data: [] });
+    const emptyRes = await requestPendingQuotesByEmail({ email: 'sin.coti@correo.com' });
+    expect(emptyRes.requested).toBe(true);
+    expect(sendPendingQuotesDigestEmail).not.toHaveBeenCalled();
+
+    // Correo inválido
+    await expect(
+      requestPendingQuotesByEmail({ email: 'invalido' })
+    ).rejects.toMatchObject({ statusCode: 400 });
   });
 });

@@ -823,6 +823,299 @@ export const openApiSpec = {
         },
       },
     },
+    "/apixportal/api/v1/portal/cotizaciones/{id}/enviar-enlace": {
+      post: {
+        tags: ["Cotizaciones"],
+        summary: "Generar (y opcionalmente enviar por correo) el enlace firmado de emisión",
+        security: [{ bearerAuth: [] }],
+        description:
+          "Valida que la cotización exista, no haya sido emitida (`IDEPOL IS NULL`) y esté vigente (≤ 10 días y `STSCOT != VEN`). Genera `resumeToken` y `resumeUrl` respetando `FRONTEND_BASE_PATH` (`/portal`). Solo envía correo SMTP cuando `sendEmail` es `true`.",
+        parameters: [
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            description: "Código interno numérico de la cotización (`CODCOTI`).",
+            schema: { type: "integer", example: 90 },
+          },
+        ],
+        requestBody: {
+          required: false,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  sendEmail: {
+                    type: "boolean",
+                    default: false,
+                    example: false,
+                    description:
+                      "Si es true, envía el correo electrónico con el enlace (respetando EMAIL_WHITELIST). Por defecto es false.",
+                  },
+                  email: {
+                    type: "string",
+                    format: "email",
+                    nullable: true,
+                    example: "cliente@ejemplo.com",
+                    description:
+                      "Correo destino opcional; si se omite se usa el correo guardado en la cotización.",
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: {
+            description: "Enlace generado (y enviado si `sendEmail: true`).",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    status: { type: "boolean", example: true },
+                    data: {
+                      type: "object",
+                      properties: {
+                        codCoti: { type: "integer", example: 90 },
+                        codCotiRef: { type: "string", example: "1007-90" },
+                        codProd: { type: "string", example: "1007" },
+                        producto: { type: "string", example: "Salud HCM" },
+                        resumeToken: { type: "string" },
+                        resumeUrl: {
+                          type: "string",
+                          example: "http://localhost:4200/portal/emitir/eyJ...",
+                        },
+                        expiresIn: { type: "string", example: "10d" },
+                        validityDays: { type: "integer", example: 10 },
+                        emailSent: { type: "boolean", example: false },
+                        emailBlocked: { type: "boolean", example: false },
+                        emailReason: { type: "string", nullable: true },
+                      },
+                    },
+                    message: {
+                      type: "string",
+                      example: "Enlace de emisión generado exitosamente.",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          400: {
+            description:
+              "ID inválido, cotización vencida (>10 días) o sin correo destino cuando `sendEmail: true`.",
+          },
+          401: { description: "No autorizado / Token ausente o inválido." },
+          404: { description: "Cotización no encontrada." },
+          409: {
+            description: "La cotización ya fue emitida y no requiere enlace.",
+          },
+          429: {
+            description: "Límite de tasa excedido (15 req / 15 min por IP).",
+          },
+        },
+      },
+    },
+    "/apixportal/api/v1/portal/quotes/resume/{token}/send-email": {
+      post: {
+        tags: ["Cotizaciones"],
+        summary: "Enviar por correo una cotización (con enlace y PDF adjunto opcional)",
+        description:
+          "Valida el token firmado (`purpose: quote_emission`), verifica que la cotización exista, no esté emitida (`409`) ni vencida (`400`, >10 días). Envía el correo únicamente a la dirección registrada en la cotización y adjunta el PDF si se envía `pdfBase64` válido (firma `%PDF-`, máx. 5 MB). Rate limit: 10 req / 15 min por IP.",
+        parameters: [
+          {
+            name: "token",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+            description: "Token JWT firmado (`resumeToken`) devuelto al guardar la cotización.",
+          },
+        ],
+        requestBody: {
+          required: false,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  pdfBase64: {
+                    type: "string",
+                    nullable: true,
+                    description: "Contenido del PDF en base64 (con o sin prefijo data URI). Máximo 5 MB.",
+                  },
+                  pdfFilename: {
+                    type: "string",
+                    nullable: true,
+                    example: "cotizacion-1007-90.pdf",
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: {
+            description: "Resultado del envío por correo.",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    status: { type: "boolean", example: true },
+                    data: {
+                      type: "object",
+                      properties: {
+                        codCoti: { type: "integer", example: 90 },
+                        codCotiRef: { type: "string", example: "1007-90" },
+                        emailSent: { type: "boolean", example: true },
+                        emailBlocked: { type: "boolean", example: false },
+                        emailReason: { type: "string", nullable: true },
+                        hasAttachment: { type: "boolean", example: true },
+                      },
+                    },
+                    message: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          400: { description: "Token/cotización vencida, sin correo registrado o PDF inválido." },
+          401: { description: "Token inválido." },
+          404: { description: "Cotización no encontrada." },
+          409: { description: "La cotización ya fue emitida." },
+          429: { description: "Límite de tasa excedido." },
+        },
+      },
+    },
+    "/apixportal/api/v1/portal/quotes/request-resume-by-email": {
+      post: {
+        tags: ["Cotizaciones"],
+        summary: "Solicitar por correo todas las cotizaciones pendientes y vigentes",
+        description:
+          "Busca todas las cotizaciones no emitidas (`IDEPOL IS NULL`) y vigentes (últimos 10 días, `STSCOT` en `VAL`/`ACT`) asociadas al correo indicado y envía un correo con un enlace individual firmado a `/portal/emitir/:token` para cada una. Respuesta neutra para evitar enumeración de correos. Cooldown por correo (120 s por defecto) y rate limit 10 req / 15 min por IP.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["email"],
+                properties: {
+                  email: { type: "string", format: "email", example: "cliente@correo.com" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: {
+            description: "Solicitud procesada con mensaje neutro.",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    status: { type: "boolean", example: true },
+                    data: {
+                      type: "object",
+                      properties: {
+                        requested: { type: "boolean", example: true },
+                        validityDays: { type: "integer", example: 10 },
+                        message: { type: "string" },
+                      },
+                    },
+                    message: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          400: { description: "Correo electrónico inválido." },
+          429: { description: "Cooldown activo para este correo o límite por IP excedido." },
+        },
+      },
+    },
+    "/apixportal/api/v1/portal/quotes/resume/{token}": {
+      get: {
+        tags: ["Cotizaciones"],
+        summary: "Consultar cotización para retomar emisión mediante token firmado (10 días)",
+        description:
+          "Valida un token JWT con propósito `quote_emission` (TTL por defecto de 10 días), resuelve automáticamente el producto (Salud HCM `1007` o Servicios Funerarios `1010`), verifica vencimiento (>10 días o `STSCOT = VEN`) y retorna el estado exacto del ciclo de vida en `data.resumeState` (`READY_TO_EMIT`, `EXPIRED`, `INVALID_TOKEN`, `IN_REVIEW`, `PENDING_PAYMENT`, `ALREADY_PAID`). Endpoint público con rate limit de 30 req / 15 min por IP.",
+        parameters: [
+          {
+            name: "token",
+            in: "path",
+            required: true,
+            description:
+              "Token JWT firmado retornado en `data.resumeToken` al guardar la cotización (o generado por `createQuoteResumeLink`).",
+            schema: {
+              type: "string",
+              example: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+            },
+          },
+        ],
+        responses: {
+          200: {
+            description:
+              "Estado de la cotización evaluado correctamente. Revisar `data.resumeState` y `data.emittable` (`status` es `false` únicamente para `INVALID_TOKEN`).",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    status: { type: "boolean", example: true },
+                    data: {
+                      type: "object",
+                      properties: {
+                        resumeState: {
+                          type: "string",
+                          enum: [
+                            "READY_TO_EMIT",
+                            "EXPIRED",
+                            "INVALID_TOKEN",
+                            "IN_REVIEW",
+                            "PENDING_PAYMENT",
+                            "ALREADY_PAID",
+                          ],
+                          example: "READY_TO_EMIT",
+                        },
+                        emittable: { type: "boolean", example: true },
+                        validityDays: { type: "integer", example: 10 },
+                        quote: {
+                          type: "object",
+                          nullable: true,
+                          description:
+                            "Datos completos de la cotización en `READY_TO_EMIT` o resumen mínimo en `EXPIRED`, `IN_REVIEW`, `PENDING_PAYMENT` y `ALREADY_PAID`.",
+                        },
+                        emission: {
+                          type: "object",
+                          nullable: true,
+                          description:
+                            "Resumen de emisión/recibo cuando la cotización ya posee `IDEPOL` (`IN_REVIEW`, `PENDING_PAYMENT`, `ALREADY_PAID`).",
+                        },
+                        message: {
+                          type: "string",
+                          example: "Cotización vigente lista para continuar con la emisión.",
+                        },
+                      },
+                    },
+                    message: {
+                      type: "string",
+                      example: "Cotización vigente lista para continuar con la emisión.",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          429: {
+            description: "Límite de tasa excedido (30 req / 15 min por IP).",
+          },
+        },
+      },
+    },
     "/apixportal/api/v1/emision/config": {
       get: {
         tags: ["Emisión y Pagos"],
@@ -841,7 +1134,7 @@ export const openApiSpec = {
         tags: ["Emisión y Pagos"],
         summary: "Emitir póliza web a partir de una cotización",
         description:
-          "Genera la emisión (MOCK o ORACLE) a partir de una cotización existente en WEBPORTAL y retorna el recibo pendiente de pago junto con la URL de pasarela.",
+          "Genera la emisión (MOCK o ORACLE) a partir de una cotización existente en WEBPORTAL y retorna el recibo pendiente de pago junto con la URL de pasarela. Es idempotente: si la cotización ya posee `IDEPOL`, retorna la emisión existente con `reutilizada: true` sin duplicar la póliza.",
         requestBody: {
           required: true,
           content: {
@@ -889,7 +1182,7 @@ export const openApiSpec = {
         },
         responses: {
           201: { description: "Emisión registrada con recibo pendiente de pago." },
-          400: { description: "Datos de entrada inválidos o producto no habilitado." },
+          400: { description: "Datos de entrada inválidos, producto no habilitado o cotización vencida (>10 días)." },
           404: { description: "Cotización no encontrada." },
           422: { description: "Rechazo de negocio desde el core (ORA-20xxx)." },
           501: { description: "Procedure del core aún configurado como placeholder." },

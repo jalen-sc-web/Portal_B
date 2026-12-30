@@ -11,12 +11,27 @@ vi.mock('../../src/db/Auth.js', () => ({
   }
 }));
 
+vi.mock('../../src/db/Portal.js', () => ({
+  default: {
+    getRolesByCedula: vi.fn(),
+  }
+}));
+
+vi.mock('../../src/db/UserRoles.js', () => ({
+  default: {
+    syncUserRoles: vi.fn(),
+    getMenuByRole: vi.fn(),
+  }
+}));
+
 vi.mock('../../src/utils/mailer.js', () => ({
   sendPasswordResetEmail: vi.fn().mockResolvedValue(true),
   isEmailAllowed: vi.fn().mockReturnValue(true),
 }));
 
 import Auth from '../../src/db/Auth.js';
+import Portal from '../../src/db/Portal.js';
+import UserRoles from '../../src/db/UserRoles.js';
 import {
   loginUser,
   changeUserPassword,
@@ -30,6 +45,9 @@ import { getJwtSecret } from '../../src/middlewares/authMiddleware.js';
 describe('AuthService - Gestión de Sesión, Contraseñas y Recuperación', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    Portal.getRolesByCedula.mockResolvedValue([{ codrol: 2, nombre: 'ASEGURADO' }]);
+    UserRoles.syncUserRoles.mockImplementation(async (_u, names) => names);
+    UserRoles.getMenuByRole.mockResolvedValue([]);
   });
 
   /**
@@ -337,6 +355,83 @@ describe('AuthService - Gestión de Sesión, Contraseñas y Recuperación', () =
       statusCode: 400,
       message: 'Debe ingresar un número de documento de identidad válido.'
     });
+  });
+
+  /**
+   * ID: S014-AUTH
+   * Descripción: Validar que resetPasswordWithToken devuelva roles, activeRole y menu normalizado
+   * Resultado Esperado: Debe invocar Portal.getRolesByCedula, UserRoles.syncUserRoles y UserRoles.getMenuByRole, y mapear el menú a minúsculas
+   */
+  test('[S014-AUTH] Debería retornar roles, activeRole y menu normalizado en resetPasswordWithToken', async () => {
+    const resetToken = jwt.sign(
+      { username: '27941043', email: 'luis@constitucion.com', purpose: 'password_reset' },
+      getJwtSecret(),
+      { expiresIn: '72h' }
+    );
+
+    const oldHash = await bcrypt.hash('ClaveVieja2025#', 10);
+    Auth.getUser.mockResolvedValue({
+      data: {
+        CODUSU: '27941043',
+        NOMUSU: 'Luis Covis',
+        EMAIL: 'luis@constitucion.com',
+        CODPERFIL: 'ASEGURADO',
+        CLAVE: oldHash,
+        CLAVE_ANT: null
+      }
+    });
+    Auth.updatePassword.mockResolvedValue({ success: true });
+
+    Portal.getRolesByCedula.mockResolvedValue([
+      { codrol: 2, nombre: 'ASEGURADO' },
+      { codrol: 3, nombre: 'INTERMEDIARIO' }
+    ]);
+    UserRoles.getMenuByRole.mockResolvedValue([
+      {
+        CODMENU: 10,
+        NOMBRE: 'Inicio',
+        DESCRIPCION: 'Pantalla principal',
+        RUTA: '/portal/inicio',
+        ICONO: 'home',
+        ORDEN: 1,
+        COMPONENTE: 'DashboardComponent',
+        STSMENU: 'ACT',
+        CODROL: 3
+      }
+    ]);
+
+    const result = await resetPasswordWithToken({
+      token: resetToken,
+      newPassword: 'NuevaClaveFuerteOptima2026!'
+    });
+
+    expect(Portal.getRolesByCedula).toHaveBeenCalledWith({
+      tipoid: 'V',
+      numid: '27941043',
+      dvid: '0'
+    });
+    expect(UserRoles.syncUserRoles).toHaveBeenCalledWith('27941043', ['ASEGURADO', 'INTERMEDIARIO']);
+    expect(UserRoles.getMenuByRole).toHaveBeenCalledWith('27941043');
+
+    expect(result.user.role).toBe('INTERMEDIARIO');
+    expect(result.user.activeRole).toEqual({ codrol: 3, nombre: 'INTERMEDIARIO' });
+    expect(result.user.roles).toEqual([
+      { codrol: 3, nombre: 'INTERMEDIARIO' },
+      { codrol: 2, nombre: 'ASEGURADO' }
+    ]);
+    expect(result.user.menu).toEqual([
+      {
+        codmenu: 10,
+        nombre: 'Inicio',
+        descripcion: 'Pantalla principal',
+        ruta: '/portal/inicio',
+        icono: 'home',
+        orden: 1,
+        componente: 'DashboardComponent',
+        stsmenu: 'ACT',
+        codrol: 3
+      }
+    ]);
   });
 });
 

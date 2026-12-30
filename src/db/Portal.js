@@ -752,7 +752,7 @@ const getQuoteFromTables = async ({
     const prodCondition = codProdFilter ? " AND CODPROD = :codProdFilter" : "";
     const queryCotizacion = `
             SELECT CODCOTI, CODCOTI_REF, CODPROD, NOMBRE_ASEG, TELEFONO, EMAIL, PRIMA, SUMA_ASEG,
-                   CODINTER, CODOFIEMI, CODUSUCREA
+                   CODINTER, CODOFIEMI, STSCOT, FECHACREA, CODUSUCREA, IDEPOL
             FROM ${portalTable("COTIZACIONES")}
             WHERE CODCOTI = :codCoti${prodCondition}
         `;
@@ -906,6 +906,9 @@ const getQuoteFromTables = async ({
       codInter: coti.CODINTER || "000001",
       codOfiEmi: coti.CODOFIEMI || "100101",
       codUsuCrea: coti.CODUSUCREA || "PORTALASEG",
+      stscot: coti.STSCOT || "VAL",
+      fechaCrea: coti.FECHACREA || null,
+      idepol: coti.IDEPOL ?? null,
 
       ...(includeFunPlanAlias ? { funPlan: mappedPlan } : {}),
       hcmPlan: mappedPlan,
@@ -2069,6 +2072,80 @@ const enqueuePolicyReport = async (
   };
 };
 
+const getQuoteHeaderByCodCoti = async (codCoti) => {
+  if (!codCoti || isNaN(Number(codCoti))) {
+    return { found: false, data: null };
+  }
+  let connection;
+  try {
+    connection = await getPortalConnection();
+    const sql = `
+      SELECT CODCOTI, CODCOTI_REF, CODPROD, NOMBRE_ASEG, TELEFONO, EMAIL,
+             PRIMA, SUMA_ASEG, CODINTER, CODOFIEMI, STSCOT, FECHACREA,
+             CODUSUCREA, IDEPOL
+      FROM ${portalTable("COTIZACIONES")}
+      WHERE CODCOTI = :codCoti
+    `;
+    const result = await connection.execute(
+      sql,
+      { codCoti: Number(codCoti) },
+      { outFormat: oracledb.OUT_FORMAT_OBJECT },
+    );
+    const row = result.rows?.[0] || null;
+    return { found: Boolean(row), data: row };
+  } catch (err) {
+    logger.error(
+      "Error en base de datos al consultar cabecera de cotización",
+      "PortalDB.getQuoteHeaderByCodCoti",
+      { codCoti, error: serializeError(err) },
+    );
+    return {
+      found: false,
+      data: null,
+      error: "Error en base de datos al consultar cabecera de cotización.",
+      rawError: err,
+    };
+  } finally {
+    if (connection) {
+      try {
+        await connection.close();
+      } catch (closeErr) {
+        logger.error(
+          "Error al cerrar conexión WebPortal en getQuoteHeaderByCodCoti",
+          "PortalDB.getQuoteHeaderByCodCoti",
+          { error: serializeError(closeErr) },
+        );
+      }
+    }
+  }
+};
+
+const getAnyQuoteById = async (codCoti) => {
+  const headerRes = await getQuoteHeaderByCodCoti(codCoti);
+  if (headerRes.error) {
+    const err = new Error(
+      headerRes.error,
+      headerRes.rawError ? { cause: headerRes.rawError } : undefined,
+    );
+    err.statusCode = 500;
+    err.isOperational = true;
+    throw err;
+  }
+  if (!headerRes.found || !headerRes.data) {
+    return {
+      found: false,
+      data: null,
+      message: "No se encontró la cotización especificada.",
+    };
+  }
+
+  const codProd = String(headerRes.data.CODPROD || "");
+  if (codProd === "1010") {
+    return getFuneralQuoteById({ codCoti });
+  }
+  return getQuoteById({ codCoti });
+};
+
 const getQuoteById = async ({ codCoti }) => {
   return getQuoteFromTables({
     codCoti,
@@ -2147,7 +2224,7 @@ const getEmittedQuoteByCodCoti = async (idepol) => {
     logger.error(
       "Error en base de datos al consultar la emisión",
       "PortalDB.getEmittedQuoteByCodCoti",
-      { codCoti, error: serializeError(err) },
+      { idepol, error: serializeError(err) },
     );
     return {
       success: false,
@@ -2366,6 +2443,250 @@ const getEmittedQuotesByDocument = async ({ tipoId, numId }) => {
   }
 };
 
+const getValidPendingQuotesByEmail = async ({ email, validityDays = 10 }) => {
+  const cleanEmail = String(email || "").trim().toUpperCase();
+  if (!cleanEmail) {
+    return { data: [] };
+  }
+
+  const days =
+    Number.isFinite(Number(validityDays)) && Number(validityDays) > 0
+      ? Number(validityDays)
+      : 10;
+
+  let connection;
+  try {
+    connection = await getPortalConnection();
+
+    const buildSql = (withFunTable) => {
+      const planSelect = withFunTable
+        ? `COALESCE(CASE WHEN c.CODPROD = '1010' THEN f.NOMBREPLAN ELSE h.NOMBREPLAN END, h.NOMBREPLAN) AS NOMBREPLAN`
+        : `h.NOMBREPLAN`;
+      const funJoin = withFunTable
+        ? `LEFT JOIN ${portalTable("COTIZACION_FUN")} f ON f.CODCOTI = c.CODCOTI`
+        : "";
+
+      return `
+        SELECT
+          c.CODCOTI,
+          c.CODCOTI_REF,
+          c.CODPROD,
+          c.NOMBRE_ASEG,
+          c.EMAIL,
+          c.PRIMA,
+          c.SUMA_ASEG,
+          c.STSCOT,
+          c.FECHACREA,
+          ${planSelect}
+        FROM ${portalTable("COTIZACIONES")} c
+        LEFT JOIN ${portalTable("COTIZACION_HCM")} h ON h.CODCOTI = c.CODCOTI
+        ${funJoin}
+        WHERE UPPER(TRIM(c.EMAIL)) = :email
+          AND c.IDEPOL IS NULL
+          AND UPPER(NVL(c.STSCOT, 'VAL')) IN ('VAL', 'ACT')
+          AND c.FECHACREA >= SYSTIMESTAMP - NUMTODSINTERVAL(:validityDays, 'DAY')
+        ORDER BY c.FECHACREA DESC, c.CODCOTI DESC
+        FETCH FIRST 20 ROWS ONLY
+      `;
+    };
+
+    let result;
+    try {
+      result = await connection.execute(
+        buildSql(true),
+        { email: cleanEmail, validityDays: days },
+        { outFormat: oracledb.OUT_FORMAT_OBJECT },
+      );
+    } catch (err) {
+      const msg = String(err?.message || "");
+      if (err?.errorNum === 942 || msg.includes("ORA-00942")) {
+        logger.warn(
+          "Tabla COTIZACION_FUN no disponible; usando fallback a COTIZACION_HCM en consulta por correo.",
+          "PortalDB.getValidPendingQuotesByEmail",
+        );
+        result = await connection.execute(
+          buildSql(false),
+          { email: cleanEmail, validityDays: days },
+          { outFormat: oracledb.OUT_FORMAT_OBJECT },
+        );
+      } else {
+        throw err;
+      }
+    }
+
+    const data = (result.rows || []).map((row) => {
+      const codProd = String(row.CODPROD || "");
+      return {
+        codCoti: Number(row.CODCOTI),
+        codCotiRef: row.CODCOTI_REF || `${codProd}-${row.CODCOTI}`,
+        codProd,
+        producto: codProd === "1010" ? "Servicios Funerarios" : "Salud HCM",
+        nombreAseg: row.NOMBRE_ASEG || "",
+        email: row.EMAIL || cleanEmail,
+        nombrePlan: row.NOMBREPLAN || null,
+        prima: Number(row.PRIMA || 0),
+        sumaAseg: Number(row.SUMA_ASEG || 0),
+        stscot: row.STSCOT || "VAL",
+        fechaCrea: row.FECHACREA || null,
+      };
+    });
+
+    return { data };
+  } catch (err) {
+    logger.error(
+      "Error en base de datos al consultar cotizaciones pendientes por correo",
+      "PortalDB.getValidPendingQuotesByEmail",
+      { error: serializeError(err) },
+    );
+    return {
+      data: [],
+      error: "Error en base de datos al consultar cotizaciones pendientes.",
+      rawError: err,
+    };
+  } finally {
+    if (connection) {
+      try {
+        await connection.close();
+      } catch (closeErr) {
+        logger.error(
+          "Error al cerrar conexión WebPortal en getValidPendingQuotesByEmail",
+          "PortalDB.getValidPendingQuotesByEmail",
+          { error: serializeError(closeErr) },
+        );
+      }
+    }
+  }
+};
+
+const getAutoFullRate = async ({
+  codmarca,
+  codmodelo,
+  codversion,
+  anoveh,
+}) => {
+  let acselConn;
+  try {
+    acselConn = await getAcselConnection();
+
+    const binds = {
+      p_codmarca: String(codmarca).trim(),
+      p_codmodelo: String(codmodelo).trim(),
+      p_codversion: String(codversion).trim(),
+      p_anoveh: Number(anoveh),
+      p_cursor_planes: { dir: oracledb.BIND_OUT, type: oracledb.CURSOR },
+      p_cursor_cobert: { dir: oracledb.BIND_OUT, type: oracledb.CURSOR },
+      p_codigo_err: { dir: oracledb.BIND_OUT, type: oracledb.NUMBER },
+      p_mensaje_err: { dir: oracledb.BIND_OUT, type: oracledb.STRING, maxSize: 4000 },
+    };
+
+    const result = await acselConn.execute(
+      `BEGIN
+         webportal.pr_portal.gen_auto(
+           p_codmarca      => :p_codmarca,
+           p_codmodelo     => :p_codmodelo,
+           p_codversion    => :p_codversion,
+           p_anoveh        => :p_anoveh,
+           p_cursor_planes => :p_cursor_planes,
+           p_cursor_cobert => :p_cursor_cobert,
+           p_codigo_err    => :p_codigo_err,
+           p_mensaje_err   => :p_mensaje_err
+         );
+       END;`,
+      binds,
+      { outFormat: oracledb.OUT_FORMAT_OBJECT },
+    );
+
+    const out = result.outBinds || {};
+    let planes = [];
+    let coberturas = [];
+
+    if (out.p_cursor_planes) {
+      const rsPlanes = out.p_cursor_planes;
+      try {
+        planes = await rsPlanes.getRows(500);
+      } finally {
+        await rsPlanes.close();
+      }
+    }
+
+    if (out.p_cursor_cobert) {
+      const rsCobert = out.p_cursor_cobert;
+      try {
+        coberturas = await rsCobert.getRows(2000);
+      } finally {
+        await rsCobert.close();
+      }
+    }
+
+    const codigoErr = Number(out.p_codigo_err ?? 0);
+    if (codigoErr !== 0) {
+      return {
+        ok: false,
+        planes: [],
+        coberturas: [],
+        message: out.p_mensaje_err || "No se pudieron calcular las tarifas de automóvil.",
+      };
+    }
+
+    return {
+      ok: true,
+      planes,
+      coberturas,
+      message: out.p_mensaje_err || "Tarifas de automóvil calculadas exitosamente.",
+    };
+  } catch (err) {
+    logger.error(
+      "Error en base de datos al ejecutar gen_auto",
+      "Portal.getAutoFullRate",
+      {
+        codmarca,
+        codmodelo,
+        codversion,
+        anoveh,
+        error: serializeError(err),
+      },
+    );
+    return {
+      ok: false,
+      planes: [],
+      coberturas: [],
+      error: "Error en base de datos al consultar las tarifas de automóvil.",
+      rawError: err,
+    };
+  } finally {
+    if (acselConn) {
+      try {
+        await acselConn.close();
+      } catch (closeErr) {
+        logger.error(
+          "Error al cerrar conexión Acsel en getAutoFullRate",
+          "Portal.getAutoFullRate",
+          { error: serializeError(closeErr) },
+        );
+      }
+    }
+  }
+};
+
+const saveAutoQuote = async (payload = {}) => {
+  return {
+    ok: true,
+    codCoti: 0,
+    codCotiRef: "",
+    resumeToken: "",
+    message: "Pendiente de tablas de cotización de automóvil.",
+    payload,
+  };
+};
+
+const getAutoQuoteById = async ({ codCoti }) => {
+  return {
+    found: false,
+    data: null,
+    message: `Pendiente de tablas para consultar cotización ${codCoti}.`,
+  };
+};
+
 export default {
   getOwner,
   getRolesByCedula,
@@ -2373,6 +2694,9 @@ export default {
   getFuneralRate,
   saveQuote,
   getQuoteById,
+  getQuoteHeaderByCodCoti,
+  getAnyQuoteById,
+  getValidPendingQuotesByEmail,
   emitPolicy,
   saveFuneralQuote,
   getFuneralQuoteById,
@@ -2380,4 +2704,7 @@ export default {
   getEmittedQuoteByCodCoti,
   getPolicyReceiptInfoByIdepol,
   getEmittedQuotesByDocument,
+  getAutoFullRate,
+  saveAutoQuote,
+  getAutoQuoteById
 };

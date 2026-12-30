@@ -1,5 +1,88 @@
 import Portal from "../db/Portal.js";
 import { buildPasarelaUrl } from "./emision/emisionService.js";
+import { isReceiptPaid } from "./emision/config/paymentVerification.config.js";
+import {
+  createQuoteResumeLink,
+  verifyQuoteResumeToken,
+  isQuoteExpired,
+  getQuoteValidityDays,
+  buildQuoteResumeUrl,
+} from "./quoteResumeToken.js";
+import {
+  sendQuoteResumeEmail,
+  sendPendingQuotesDigestEmail,
+} from "./emision/emisionMailer.js";
+import { logger, serializeError } from "../utils/logger.js";
+
+const MAX_PDF_BYTES = 5 * 1024 * 1024;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const quoteEmailCooldowns = new Map();
+const getQuoteEmailCooldownMs = () =>
+  Number(process.env.QUOTE_EMAIL_COOLDOWN_SECONDS || 120) * 1000;
+
+const quoteCooldownCleanup = setInterval(() => {
+  const now = Date.now();
+  for (const [key, expiresAt] of quoteEmailCooldowns.entries()) {
+    if (now >= expiresAt) {
+      quoteEmailCooldowns.delete(key);
+    }
+  }
+}, 5 * 60 * 1000);
+
+if (quoteCooldownCleanup.unref) {
+  quoteCooldownCleanup.unref();
+}
+
+const parsePdfAttachment = (pdfBase64, rawFilename) => {
+  if (!pdfBase64) {
+    return { pdfBuffer: null, pdfFilename: null };
+  }
+
+  if (typeof pdfBase64 !== "string") {
+    const error = new Error(
+      "El archivo PDF adjunto no es válido o excede el tamaño máximo permitido (5 MB).",
+    );
+    error.statusCode = 400;
+    error.isOperational = true;
+    throw error;
+  }
+
+  const cleaned = pdfBase64
+    .trim()
+    .replace(/^data:application\/pdf;base64,/i, "")
+    .replace(/\s+/g, "");
+
+  if (!cleaned) {
+    return { pdfBuffer: null, pdfFilename: null };
+  }
+
+  const buf = Buffer.from(cleaned, "base64");
+  const isPdfHeader =
+    buf.length >= 5 && buf.subarray(0, 5).toString("ascii") === "%PDF-";
+  if (!isPdfHeader || buf.length > MAX_PDF_BYTES) {
+    const error = new Error(
+      "El archivo PDF adjunto no es válido o excede el tamaño máximo permitido (5 MB).",
+    );
+    error.statusCode = 400;
+    error.isOperational = true;
+    throw error;
+  }
+
+  const sanitizedBase = String(rawFilename || "cotizacion.pdf")
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .replace(/\.pdf$/i, "");
+  const pdfFilename = `${sanitizedBase || "cotizacion"}.pdf`;
+
+  return { pdfBuffer: buf, pdfFilename };
+};
+
+function createHttpError(message, statusCode = 400) {
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  error.isOperational = true;
+  return error;
+}
 
 export const getOwnerDetails = async ({ tipoid, numid, dvid }) => {
   if (!tipoid || !numid) {
@@ -761,7 +844,17 @@ export const saveQuoteDetails = async ({
   });
 
   const result = await Portal.saveQuote(quotePayload);
-  return handleSaveQuoteResult(result);
+  const response = handleSaveQuoteResult(result);
+  if (response.success && response.data?.codCoti) {
+    const resumeLink = createQuoteResumeLink({
+      codCoti: response.data.codCoti,
+      codProd,
+      email,
+    });
+    response.data.resumeToken = resumeLink.token;
+    response.data.resumeUrl = resumeLink.url;
+  }
+  return response;
 };
 
 export const saveFuneralQuoteDetails = async ({
@@ -794,7 +887,17 @@ export const saveFuneralQuoteDetails = async ({
   });
   console.log("Payload para guardar cotización funeraria:", quotePayload);
   const result = await Portal.saveFuneralQuote(quotePayload);
-  return handleSaveQuoteResult(result);
+  const response = handleSaveQuoteResult(result);
+  if (response.success && response.data?.codCoti) {
+    const resumeLink = createQuoteResumeLink({
+      codCoti: response.data.codCoti,
+      codProd: "1010",
+      email,
+    });
+    response.data.resumeToken = resumeLink.token;
+    response.data.resumeUrl = resumeLink.url;
+  }
+  return response;
 };
 
 export const getQuoteDetails = async ({ codCoti }) => {
@@ -886,6 +989,80 @@ export const emitPolicyDetails = async (payload) => {
     })),
   };
 
+  // Verificar idempotencia y vencimiento antes de emitir en el core
+  if (typeof Portal.getQuoteHeaderByCodCoti === "function") {
+    const headerRes = await Portal.getQuoteHeaderByCodCoti(Number(codCoti));
+    const header = headerRes?.data || null;
+
+    if (header?.IDEPOL != null) {
+      const policyRes =
+        typeof Portal.getPolicyReceiptInfoByIdepol === "function"
+          ? await Portal.getPolicyReceiptInfoByIdepol(header.IDEPOL)
+          : { data: null };
+      const policy = policyRes?.data || null;
+      const stspol = policy?.STSPOL ?? null;
+      const isVal = String(stspol || "").trim().toUpperCase() === "VAL";
+      const isPaid =
+        String(header.STSCOT || "").trim().toUpperCase() === "EMI" ||
+        isReceiptPaid(policy?.STSREC);
+      const activada = !isVal;
+      const enRevision = isVal && !isPaid;
+      const codProdHeader = String(
+        header.CODPROD || normalizedPayload.cotizacion.codprod || "1007",
+      );
+      const numRecibo =
+        policy?.NUMREC != null
+          ? `${policy.CODREC || codProdHeader}-${policy.REC_CODOFIEMI || policy.CODOFIEMI || "100101"}-${policy.NUMREC}`
+          : policy?.NUMPOL != null
+            ? `${codProdHeader}-${policy.CODOFIEMI || "100101"}-${policy.NUMPOL}`
+            : `POL-${header.IDEPOL}`;
+      const montoRecibo = Number(policy?.MTOMONEDA ?? header.PRIMA ?? 0);
+
+      return {
+        success: true,
+        data: {
+          codCoti: Number(codCoti),
+          idepol: Number(header.IDEPOL),
+          numfinanc: null,
+          numpolFull: policy?.NUMPOL != null ? String(policy.NUMPOL) : null,
+          numpol: policy?.NUMPOL ?? null,
+          numpolArmado: policy?.NUMPOL != null ? String(policy.NUMPOL) : null,
+          ideop: null,
+          stspol,
+          activada,
+          enRevision,
+          reutilizada: true,
+          pagoUrl:
+            enRevision || isPaid
+              ? null
+              : buildPasarelaUrl({
+                  numRecibo,
+                  montoRecibo,
+                  referencia:
+                    header.CODCOTI_REF || `${codProdHeader}-${codCoti}`,
+                  codEmi: header.IDEPOL,
+                  tipoid: policy?.TIPOID || payload.titular?.tipoid || "V",
+                  numid: policy?.NUMID || payload.titular?.numid || "",
+                }),
+          cuadro: null,
+        },
+        message: "La cotización ya posee una póliza emitida.",
+      };
+    }
+
+    if (
+      header &&
+      isQuoteExpired({ stscot: header.STSCOT, fechaCrea: header.FECHACREA })
+    ) {
+      const error = new Error(
+        `La cotización se encuentra vencida (supera los ${getQuoteValidityDays()} días de validez) y no puede ser emitida.`,
+      );
+      error.statusCode = 400;
+      error.isOperational = true;
+      throw error;
+    }
+  }
+
   const result = await Portal.emitPolicy(normalizedPayload);
 
   if (result.permissionError) {
@@ -934,8 +1111,8 @@ export const emitPolicyDetails = async (payload) => {
           data.codCotiRef ||
           `${normalizedPayload.cotizacion.codprod || "1007"}-${codCoti}`,
         codEmi: idepol,
-        tipoid: payload.titular.tipoid,
-        numid: payload.titular.numid,
+        tipoid: payload.titular?.tipoid,
+        numid: payload.titular?.numid,
       });
 
   if (result.data?.idepol != null) {
@@ -993,6 +1170,628 @@ export const getFuneralQuoteDetails = async ({ codCoti }) => {
   };
 };
 
+export const getQuoteForResume = async (token) => {
+  const validityDays = getQuoteValidityDays();
+  const verified = verifyQuoteResumeToken(token);
+
+  if (!verified.valid) {
+    if (verified.reason === "EXPIRED") {
+      return {
+        resumeState: "EXPIRED",
+        emittable: false,
+        validityDays,
+        quote: null,
+        emission: null,
+        message: `El enlace de esta cotización ha vencido (validez de ${validityDays} días) y ya no puede ser emitida. Por favor genera una nueva cotización.`,
+      };
+    }
+    return {
+      resumeState: "INVALID_TOKEN",
+      emittable: false,
+      validityDays,
+      quote: null,
+      emission: null,
+      message: "El enlace de cotización no es válido.",
+    };
+  }
+
+  const result = await Portal.getAnyQuoteById(verified.payload.codCoti);
+  if (!result?.found || !result?.data) {
+    return {
+      resumeState: "INVALID_TOKEN",
+      emittable: false,
+      validityDays,
+      quote: null,
+      emission: null,
+      message: "No se encontró la cotización asociada a este enlace.",
+    };
+  }
+
+  const quote = result.data;
+  const stscot = String(quote.stscot || "VAL").trim().toUpperCase();
+  const idepol = quote.idepol ?? null;
+  const codProd = String(quote.codProd || "");
+  const producto = codProd === "1010" ? "Servicios Funerarios" : "Salud HCM";
+  const quoteSummary = {
+    codCoti: quote.codCoti,
+    codCotiRef: quote.codCotiRef,
+    codProd,
+    nombrePlan:
+      quote.hcmPlan?.nombrePlan || quote.funPlan?.nombrePlan || null,
+    fechaCrea: quote.fechaCrea || null,
+    stscot,
+  };
+
+  if (idepol != null) {
+    const policyRes =
+      typeof Portal.getPolicyReceiptInfoByIdepol === "function"
+        ? await Portal.getPolicyReceiptInfoByIdepol(idepol)
+        : { data: null };
+    const policy = policyRes?.data || null;
+    const numRecibo =
+      policy?.NUMREC != null
+        ? `${policy.CODREC || codProd || "POL"}-${policy.REC_CODOFIEMI || policy.CODOFIEMI || "100101"}-${policy.NUMREC}`
+        : policy?.NUMPOL != null
+          ? `${codProd || "POL"}-${policy.CODOFIEMI || "100101"}-${policy.NUMPOL}`
+          : `POL-${idepol}`;
+    const rawMonto = policy?.MTOMONEDA ?? quote.prima ?? null;
+    const montoRecibo = rawMonto != null ? Number(rawMonto) : null;
+    const codMoneda = policy?.CODMONEDA;
+    const moneda = !codMoneda || codMoneda === "DL" ? "USD" : codMoneda;
+    const baseEmission = {
+      codEmi: quote.codCoti,
+      codCoti: quote.codCoti,
+      codCotiRef: quote.codCotiRef,
+      codProd,
+      producto,
+      idepol: Number(idepol),
+      numpol: policy?.NUMPOL ?? null,
+      numRecibo,
+      montoRecibo,
+      moneda,
+      numid: policy?.NUMID ? String(policy.NUMID) : "",
+      modoEmision: "ORACLE",
+      reutilizada: true,
+    };
+
+    if (stscot === "EMI" || isReceiptPaid(policy?.STSREC)) {
+      return {
+        resumeState: "ALREADY_PAID",
+        emittable: false,
+        validityDays,
+        quote: quoteSummary,
+        emission: {
+          ...baseEmission,
+          estatus: "PAG",
+          estatusLabel: "Pagado",
+          pagoUrl: null,
+        },
+        message:
+          "Esta cotización ya fue emitida y su pago se encuentra confirmado.",
+      };
+    }
+
+    if (String(policy?.STSPOL || "").trim().toUpperCase() === "VAL") {
+      return {
+        resumeState: "IN_REVIEW",
+        emittable: false,
+        validityDays,
+        quote: quoteSummary,
+        emission: {
+          ...baseEmission,
+          estatus: "PRO",
+          estatusLabel: "En proceso",
+          pagoUrl: null,
+        },
+        message:
+          "Tu solicitud ya fue registrada y se encuentra en revisión por suscripción.",
+      };
+    }
+
+    return {
+      resumeState: "PENDING_PAYMENT",
+      emittable: false,
+      validityDays,
+      quote: quoteSummary,
+      emission: {
+        ...baseEmission,
+        estatus: "PEP",
+        estatusLabel: "Pendiente de pago",
+        pagoUrl: buildPasarelaUrl({
+          numRecibo,
+          montoRecibo,
+          referencia: quote.codCotiRef,
+          codEmi: quote.codCoti,
+          tipoid: policy?.TIPOID || "V",
+          numid: policy?.NUMID || "",
+        }),
+      },
+      message: "Tu póliza ya fue emitida y está pendiente de pago.",
+    };
+  }
+
+  if (isQuoteExpired({ stscot, fechaCrea: quote.fechaCrea, validityDays })) {
+    return {
+      resumeState: "EXPIRED",
+      emittable: false,
+      validityDays,
+      quote: quoteSummary,
+      emission: null,
+      message: `Esta cotización se encuentra vencida (supera los ${validityDays} días de validez) y no puede ser emitida. Por favor genera una nueva cotización.`,
+    };
+  }
+
+  return {
+    resumeState: "READY_TO_EMIT",
+    emittable: true,
+    validityDays,
+    quote,
+    emission: null,
+    message: "Cotización vigente lista para continuar con la emisión.",
+  };
+};
+
+export const resendQuoteResumeLink = async ({
+  codCoti,
+  sendEmail = false,
+  emailOverride = null,
+}) => {
+  const idNum = Number(codCoti);
+  if (!Number.isFinite(idNum) || idNum <= 0) {
+    const error = new Error(
+      "El código de cotización (codCoti) es requerido y debe ser numérico positivo.",
+    );
+    error.statusCode = 400;
+    error.isOperational = true;
+    throw error;
+  }
+
+  const result = await Portal.getAnyQuoteById(idNum);
+  if (!result?.found || !result?.data) {
+    const error = new Error("No se encontró la cotización especificada.");
+    error.statusCode = 404;
+    error.isOperational = true;
+    throw error;
+  }
+
+  const quote = result.data;
+  if (quote.idepol != null) {
+    const error = new Error(
+      "Esta cotización ya fue emitida y no requiere enlace de emisión.",
+    );
+    error.statusCode = 409;
+    error.isOperational = true;
+    throw error;
+  }
+
+  const validityDays = getQuoteValidityDays();
+  if (
+    isQuoteExpired({
+      stscot: quote.stscot,
+      fechaCrea: quote.fechaCrea,
+      validityDays,
+    })
+  ) {
+    const error = new Error(
+      `La cotización se encuentra vencida (supera los ${validityDays} días de validez) y no puede ser emitida.`,
+    );
+    error.statusCode = 400;
+    error.isOperational = true;
+    throw error;
+  }
+
+  const codProd = String(quote.codProd || "");
+  const producto = codProd === "1010" ? "Servicios Funerarios" : "Salud HCM";
+  const recipientEmail =
+    String(emailOverride || quote.email || "").trim().toLowerCase() || null;
+
+  const resumeLink = createQuoteResumeLink({
+    codCoti: quote.codCoti,
+    codProd,
+    email: recipientEmail,
+  });
+
+  let mailResult = null;
+  if (sendEmail) {
+    if (!recipientEmail) {
+      const error = new Error(
+        "La cotización no tiene un correo electrónico registrado para enviar el enlace.",
+      );
+      error.statusCode = 400;
+      error.isOperational = true;
+      throw error;
+    }
+
+    try {
+      mailResult = await sendQuoteResumeEmail({
+        to: recipientEmail,
+        nombre: quote.nombreAseg,
+        codCotiRef: quote.codCotiRef,
+        producto,
+        nombrePlan:
+          quote.hcmPlan?.nombrePlan || quote.funPlan?.nombrePlan || null,
+        prima: quote.prima,
+        sumaAseg: quote.sumaAseg,
+        resumeUrl: resumeLink.url,
+        validityDays: resumeLink.validityDays,
+      });
+    } catch (mailErr) {
+      logger.error(
+        "Error al enviar correo con enlace de emisión de cotización",
+        "PortalService.resendQuoteResumeLink",
+        { codCoti: quote.codCoti, error: serializeError(mailErr) },
+      );
+      mailResult = { sent: false, blocked: false, reason: mailErr.message };
+    }
+  }
+
+  return {
+    codCoti: quote.codCoti,
+    codCotiRef: quote.codCotiRef,
+    codProd,
+    producto,
+    resumeToken: resumeLink.token,
+    resumeUrl: resumeLink.url,
+    expiresIn: resumeLink.expiresIn,
+    validityDays: resumeLink.validityDays,
+    emailSent: Boolean(mailResult?.sent),
+    emailBlocked: Boolean(mailResult?.blocked),
+    emailReason: mailResult?.reason || null,
+  };
+};
+
+export const sendQuoteEmailByResumeToken = async ({
+  token,
+  pdfBase64 = null,
+  pdfFilename = null,
+}) => {
+  const verified = verifyQuoteResumeToken(token);
+  const validityDays = getQuoteValidityDays();
+
+  if (!verified.valid) {
+    const error = new Error(
+      verified.reason === "EXPIRED"
+        ? `El enlace de esta cotización ha vencido (validez de ${validityDays} días) y ya no puede enviarse ni emitirse.`
+        : "El token de la cotización no es válido.",
+    );
+    error.statusCode = verified.reason === "EXPIRED" ? 400 : 401;
+    error.isOperational = true;
+    throw error;
+  }
+
+  const result = await Portal.getAnyQuoteById(verified.payload.codCoti);
+  if (!result?.found || !result?.data) {
+    const error = new Error("No se encontró la cotización especificada.");
+    error.statusCode = 404;
+    error.isOperational = true;
+    throw error;
+  }
+
+  const quote = result.data;
+  if (quote.idepol != null) {
+    const error = new Error("Esta cotización ya fue emitida.");
+    error.statusCode = 409;
+    error.isOperational = true;
+    throw error;
+  }
+
+  if (
+    isQuoteExpired({
+      stscot: quote.stscot,
+      fechaCrea: quote.fechaCrea,
+      validityDays,
+    })
+  ) {
+    const error = new Error(
+      `La cotización se encuentra vencida (supera los ${validityDays} días de validez) y no es emitible.`,
+    );
+    error.statusCode = 400;
+    error.isOperational = true;
+    throw error;
+  }
+
+  const recipientEmail = String(quote.email || "").trim().toLowerCase();
+  if (!recipientEmail) {
+    const error = new Error(
+      "La cotización no tiene un correo electrónico registrado.",
+    );
+    error.statusCode = 400;
+    error.isOperational = true;
+    throw error;
+  }
+
+  const { pdfBuffer, pdfFilename: safeFilename } = parsePdfAttachment(
+    pdfBase64,
+    pdfFilename || `cotizacion-${quote.codCotiRef || quote.codCoti}.pdf`,
+  );
+
+  const codProd = String(quote.codProd || "");
+  const producto = codProd === "1010" ? "Servicios Funerarios" : "Salud HCM";
+  const resumeUrl = buildQuoteResumeUrl(token);
+
+  let mailResult = null;
+  try {
+    mailResult = await sendQuoteResumeEmail({
+      to: recipientEmail,
+      nombre: quote.nombreAseg,
+      codCotiRef: quote.codCotiRef,
+      producto,
+      nombrePlan:
+        quote.hcmPlan?.nombrePlan || quote.funPlan?.nombrePlan || null,
+      prima: quote.prima,
+      sumaAseg: quote.sumaAseg,
+      resumeUrl,
+      validityDays,
+      pdfBuffer,
+      pdfFilename: safeFilename,
+    });
+  } catch (mailErr) {
+    logger.error(
+      "Error al enviar correo de cotización por resumeToken",
+      "PortalService.sendQuoteEmailByResumeToken",
+      { codCoti: quote.codCoti, error: serializeError(mailErr) },
+    );
+    mailResult = { sent: false, blocked: false, reason: mailErr.message };
+  }
+
+  return {
+    codCoti: quote.codCoti,
+    codCotiRef: quote.codCotiRef,
+    emailSent: Boolean(mailResult?.sent),
+    emailBlocked: Boolean(mailResult?.blocked),
+    emailReason: mailResult?.reason || null,
+    hasAttachment: Boolean(pdfBuffer),
+  };
+};
+
+export const requestPendingQuotesByEmail = async ({ email }) => {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    const error = new Error("Debe ingresar un correo electrónico válido.");
+    error.statusCode = 400;
+    error.isOperational = true;
+    throw error;
+  }
+
+  const now = Date.now();
+  const existingCooldown = quoteEmailCooldowns.get(cleanEmail);
+  if (existingCooldown && now < existingCooldown) {
+    const remainingSeconds = Math.max(
+      1,
+      Math.ceil((existingCooldown - now) / 1000),
+    );
+    const error = new Error(
+      `Ya enviamos un correo recientemente a esta dirección. Por favor espera ${remainingSeconds} segundos antes de intentarlo nuevamente.`,
+    );
+    error.statusCode = 429;
+    error.isOperational = true;
+    error.retryAfter = remainingSeconds;
+    throw error;
+  }
+
+  quoteEmailCooldowns.set(cleanEmail, now + getQuoteEmailCooldownMs());
+  const validityDays = getQuoteValidityDays();
+
+  const res = await Portal.getValidPendingQuotesByEmail({
+    email: cleanEmail,
+    validityDays,
+  });
+  if (res?.error) {
+    logger.error(
+      "Error consultando cotizaciones vigentes por correo",
+      "PortalService.requestPendingQuotesByEmail",
+      { error: res.error },
+    );
+  }
+
+  const rows = Array.isArray(res?.data) ? res.data : [];
+  if (rows.length > 0) {
+    const enriched = rows.map((q) => {
+      const link = createQuoteResumeLink({
+        codCoti: q.codCoti,
+        codProd: q.codProd,
+        email: cleanEmail,
+      });
+      let daysLeft = validityDays;
+      if (q.fechaCrea) {
+        const created = new Date(q.fechaCrea);
+        if (!Number.isNaN(created.getTime())) {
+          const elapsedDays = (now - created.getTime()) / MS_PER_DAY;
+          daysLeft = Math.max(1, Math.ceil(validityDays - elapsedDays));
+        }
+      }
+      return {
+        ...q,
+        daysLeft,
+        resumeUrl: link.url,
+      };
+    });
+
+    try {
+      await sendPendingQuotesDigestEmail({
+        to: cleanEmail,
+        nombre: rows[0].nombreAseg || "",
+        quotes: enriched,
+        validityDays,
+      });
+    } catch (mailErr) {
+      logger.error(
+        "Error enviando correo digest de cotizaciones pendientes",
+        "PortalService.requestPendingQuotesByEmail",
+        { error: serializeError(mailErr) },
+      );
+    }
+  }
+
+  return {
+    requested: true,
+    validityDays,
+    message: `Si existen cotizaciones pendientes y vigentes (últimos ${validityDays} días) asociadas a este correo, te hemos enviado un mensaje con los enlaces para retomarlas.`,
+  };
+};
+
+export const getAutoFullRate = async ({
+  codmarca,
+  codmodelo,
+  codversion,
+  anoveh,
+  codMoneda = "DL",
+}) => {
+  const year = Number(anoveh);
+  const currentYear = new Date().getFullYear() + 1;
+
+  if (!codmarca || !codmodelo || !codversion) {
+    throw createHttpError(
+      "Los campos codmarca, codmodelo y codversion son requeridos.",
+      400,
+    );
+  }
+
+  if (!Number.isInteger(year) || year < 1950 || year > currentYear) {
+    throw createHttpError(
+      "El año del vehículo (anoveh) debe ser un entero válido.",
+      400,
+    );
+  }
+
+  const currency = String(codMoneda || "DL").trim().toUpperCase();
+  const result = await Portal.getAutoFullRate({
+    codmarca: String(codmarca).trim(),
+    codmodelo: String(codmodelo).trim(),
+    codversion: String(codversion).trim(),
+    anoveh: year,
+    codMoneda: currency,
+  });
+
+  if (result?.ok === false) {
+    throw createHttpError(
+      result.message || "No se pudieron calcular las tarifas de automóvil.",
+      422,
+    );
+  }
+
+  return {
+    found: true,
+    data: {
+      planes: result?.planes ?? [],
+      coberturas: result?.coberturas ?? [],
+    },
+    message: result?.message || "Tarifas de automóvil calculadas exitosamente.",
+  };
+};
+
+export const saveAutoQuote = async (payload = {}) => {
+  const {
+    codProd = "3001",
+    nombreAseg,
+    telefono,
+    email,
+    vehiculo,
+    plan,
+    usuarioId = null,
+  } = payload;
+
+  const cleanName = String(nombreAseg || "").trim().toUpperCase();
+  const cleanEmail = String(email || "").trim().toUpperCase();
+  const cleanPhone = String(telefono || "").replace(/\D/g, "");
+  const year = Number(vehiculo?.anoveh);
+
+  if (cleanName.length < 3) {
+    throw createHttpError("El nombre del asegurado es requerido.", 400);
+  }
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw createHttpError("El correo electrónico no es válido.", 400);
+  }
+
+  if (!/^\d{10,11}$/.test(cleanPhone)) {
+    throw createHttpError(
+      "El teléfono debe contener código de área y 7 dígitos.",
+      400,
+    );
+  }
+
+  if (
+    !vehiculo?.codmarca ||
+    !vehiculo?.codmodelo ||
+    !vehiculo?.codversion ||
+    !Number.isInteger(year) ||
+    year < 1950
+  ) {
+    throw createHttpError(
+      "Los datos del vehículo (marca, modelo, versión y año) son obligatorios.",
+      400,
+    );
+  }
+
+  if (!plan || !plan.codPlan) {
+    throw createHttpError("Debe seleccionar un plan válido para guardar.", 400);
+  }
+
+  const result = await Portal.saveAutoQuote({
+    codProd: String(codProd).trim(),
+    nombreAseg: cleanName,
+    telefono: cleanPhone,
+    email: cleanEmail,
+    vehiculo: {
+      codmarca: String(vehiculo.codmarca).trim(),
+      codmodelo: String(vehiculo.codmodelo).trim(),
+      codversion: String(vehiculo.codversion).trim(),
+      anoveh: year,
+    },
+    plan,
+    usuarioId,
+  });
+
+  if (result?.ok === false) {
+    throw createHttpError(
+      result.message || "No se pudo guardar la cotización de automóvil.",
+      422,
+    );
+  }
+
+  return {
+    saved: true,
+    data: {
+      codCoti: Number(result?.codCoti || 0),
+      codCotiRef: result?.codCotiRef || "",
+      resumeToken: result?.resumeToken || "",
+    },
+    message:
+      result?.message || "Cotización de automóvil guardada exitosamente.",
+  };
+};
+
+export const getAutoQuoteDetails = async ({ codCoti }) => {
+  if (!codCoti || isNaN(Number(codCoti))) {
+    throw createHttpError(
+      "El código de cotización (codCoti) es requerido y debe ser numérico.",
+      400,
+    );
+  }
+
+  const result = await Portal.getAutoQuoteById({ codCoti: Number(codCoti) });
+
+  if (!result?.found) {
+    return {
+      found: false,
+      data: null,
+      message:
+        result?.message ||
+        "No se encontró la cotización de automóvil especificada.",
+    };
+  }
+
+  return {
+    found: true,
+    data: result.data,
+    message:
+      result.message || "Cotización de automóvil recuperada exitosamente.",
+  };
+};
+
+export { createQuoteResumeLink };
+
 export default {
   getOwnerDetails,
   getFullRateDetails,
@@ -1002,4 +1801,12 @@ export default {
   getQuoteDetails,
   emitPolicyDetails,
   getFuneralQuoteDetails,
+  getQuoteForResume,
+  resendQuoteResumeLink,
+  sendQuoteEmailByResumeToken,
+  requestPendingQuotesByEmail,
+  createQuoteResumeLink,
+  getAutoFullRate,
+  saveAutoQuote,
+  getAutoQuoteDetails
 };
